@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, isAngleInArc, normalizeAngle } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -36,7 +37,6 @@ interface EscapeBall {
   radius: number;
   color: string;
   trail: Array<{ x: number; y: number }>;
-  escapedAll: boolean;
 }
 
 const CX = 540;
@@ -59,7 +59,7 @@ export class RingEscapeSim implements Simulation {
   private noteStep = 0;
   private pulse = 0;
   private won = false;
-  private elapsed = 0;
+  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
@@ -72,7 +72,7 @@ export class RingEscapeSim implements Simulation {
     this.noteStep = 0;
     this.pulse = 0;
     this.won = false;
-    this.elapsed = 0;
+    this.outroTimer = 0;
 
     const ringCount = clamp(Math.round(Number(config.ringCount ?? 10)), 4, 20);
     const gapDeg = clamp(Number(config.gapSize ?? 48), 24, 95);
@@ -103,7 +103,7 @@ export class RingEscapeSim implements Simulation {
     this.balls = [];
     for (let i = 0; i < ballCount; i++) {
       const angle = this.rng.range(0, Math.PI * 2);
-      const launchSpeed = (340 + this.rng.range(0, 140)) * clamp(config.speed, 0.3, 2.5);
+      const launchSpeed = (360 + this.rng.range(0, 140)) * clamp(config.speed, 0.3, 2.5);
       const offsetR = ballCount > 1 ? 24 : 0;
       const spawnAngle = (i / ballCount) * Math.PI * 2;
       this.balls.push({
@@ -114,21 +114,25 @@ export class RingEscapeSim implements Simulation {
         radius: clamp(18 - ballCount * 1.2, 11, 20),
         color: this.palette.colors[(i * 2) % this.palette.colors.length],
         trail: [],
-        escapedAll: false,
       });
     }
   }
 
+  isFinished(): boolean {
+    return this.won && this.outroTimer >= 1.2;
+  }
+
   step(dt: number, audioTrigger: AudioTriggerFn): void {
-    this.elapsed += dt;
+    if (this.won) {
+      this.outroTimer += dt;
+    }
     this.pulse = Math.max(0, this.pulse - dt * 3.5);
     const speedMult = clamp(this.config.speed, 0.25, 3);
     const gravity = this.config.gravity * 900;
     const restitution = clamp(this.config.bounce, 0.4, 1.18);
     const growthRate = clamp(Number(this.config.growthRate ?? 0.015), 0, 0.06);
-    const trailMax = clamp(Math.round(Number(this.config.trailLength ?? 24)), 0, 48);
+    const trailMax = clamp(Math.round(Number(this.config.trailLength ?? 20)), 0, 24);
 
-    // Rotate active rings and decay shatter animations
     for (const ring of this.rings) {
       if (!ring.broken) {
         ring.gapAngle = normalizeAngle(ring.gapAngle + ring.rotSpeed * speedMult * dt);
@@ -143,7 +147,6 @@ export class RingEscapeSim implements Simulation {
     for (const ball of this.balls) {
       ball.vy += gravity * dt;
 
-      // Keep minimum kinetic energy so ball never stalls at bottom
       const maxSpeed = 1450 * speedMult;
       const curSpeed = Math.hypot(ball.vx, ball.vy);
       if (curSpeed > maxSpeed) {
@@ -168,21 +171,19 @@ export class RingEscapeSim implements Simulation {
         const inGap = isAngleInArc(theta, gapStart, activeRing.gapSpan);
 
         if (inGap && dist >= outerWall) {
-          // Ball escaped through the ring gap! Shatter this ring
           activeRing.broken = true;
           this.brokenCount++;
           this.pulse = 1;
           this.noteStep += 2;
 
-          // Burst particles along the ring
-          for (let k = 0; k < 24; k++) {
-            const a = (k / 24) * Math.PI * 2;
+          for (let k = 0; k < 20; k++) {
+            const a = (k / 20) * Math.PI * 2;
             spawnParticles(
               this.particles,
               CX + Math.cos(a) * activeRing.radius,
               CY + Math.sin(a) * activeRing.radius,
               activeRing.color,
-              2,
+              1,
               () => this.rng.next(),
               90,
               320,
@@ -225,7 +226,6 @@ export class RingEscapeSim implements Simulation {
             });
           }
         } else if (!inGap && dist + ball.radius >= innerWall && dist < outerWall + ball.radius) {
-          // Bounce off inner ring surface
           const nx = dist > 1e-5 ? -dx / dist : 0;
           const ny = dist > 1e-5 ? -dy / dist : -1;
           ball.x = CX - nx * Math.max(0, innerWall - ball.radius);
@@ -233,7 +233,6 @@ export class RingEscapeSim implements Simulation {
 
           const vDotN = ball.vx * nx + ball.vy * ny;
           if (vDotN < 0) {
-            // Tangential velocity imparted by rotating ring surface
             const tx = -ny;
             const ty = nx;
             const ringTangential = activeRing.rotSpeed * speedMult * activeRing.radius * 0.14;
@@ -243,8 +242,7 @@ export class RingEscapeSim implements Simulation {
             ball.vx += tx * ringTangential + this.rng.range(-18, 18);
             ball.vy += ty * ringTangential;
 
-            // Ensure minimum bounce energy so ball keeps rising
-            const minBounce = 340 * speedMult;
+            const minBounce = 360 * speedMult;
             const sp = Math.hypot(ball.vx, ball.vy);
             if (sp < minBounce && sp > 1e-4) {
               ball.vx = (ball.vx / sp) * minBounce;
@@ -261,14 +259,12 @@ export class RingEscapeSim implements Simulation {
             this.noteStep++;
             this.pulse = Math.max(this.pulse, 0.35);
 
-            const hitX = CX - nx * innerWall;
-            const hitY = CY - ny * innerWall;
             spawnParticles(
               this.particles,
-              hitX,
-              hitY,
+              CX - nx * innerWall,
+              CY - ny * innerWall,
               activeRing.color,
-              9,
+              6,
               () => this.rng.next(),
               120,
               360,
@@ -286,7 +282,6 @@ export class RingEscapeSim implements Simulation {
           }
         }
       } else {
-        // All rings broken: bounce inside outer showcase boundary
         if (dist + ball.radius >= OUTER_ARENA_R) {
           const nx = dist > 1e-5 ? -dx / dist : 0;
           const ny = dist > 1e-5 ? -dy / dist : -1;
@@ -303,7 +298,7 @@ export class RingEscapeSim implements Simulation {
               ball.x,
               ball.y,
               ball.color,
-              10,
+              8,
               () => this.rng.next(),
               140,
               400,
@@ -321,10 +316,9 @@ export class RingEscapeSim implements Simulation {
         }
       }
 
-      // Update trail once per visual frame rate (~every sub-step if small or capped)
       if (trailMax > 0) {
         const last = ball.trail[ball.trail.length - 1];
-        if (!last || Math.hypot(ball.x - last.x, ball.y - last.y) > 4) {
+        if (!last || Math.hypot(ball.x - last.x, ball.y - last.y) > 5) {
           ball.trail.push({ x: ball.x, y: ball.y });
           if (ball.trail.length > trailMax) {
             ball.trail.shift();
@@ -347,7 +341,6 @@ export class RingEscapeSim implements Simulation {
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
 
-    // Subtle outer boundary halo after rings break
     if (this.won) {
       ctx.save();
       ctx.strokeStyle = `${this.palette.accent}55`;
@@ -358,7 +351,6 @@ export class RingEscapeSim implements Simulation {
       ctx.restore();
     }
 
-    // Draw rings (outer to inner)
     for (let i = this.rings.length - 1; i >= 0; i--) {
       const ring = this.rings[i];
       if (ring.broken && ring.breakAnim >= 1) continue;
@@ -367,63 +359,50 @@ export class RingEscapeSim implements Simulation {
       const gapHalf = ring.gapSpan * 0.5;
       const startAngle = ring.gapAngle + gapHalf;
       const endAngle = ring.gapAngle - gapHalf + Math.PI * 2;
-
       const r = ring.broken ? ring.radius + ring.breakAnim * 70 : ring.radius;
       const alpha = ring.broken ? 1 - ring.breakAnim : 1;
 
-      ctx.globalAlpha = alpha;
       ctx.lineCap = 'round';
-      ctx.lineWidth = ring.thickness;
-      ctx.strokeStyle = ring.flash > 0.1 ? '#ffffff' : ring.color;
-
-      if (ring.flash > 0.05) {
-        ctx.shadowColor = ring.color;
-        ctx.shadowBlur = 24 * ring.flash;
+      if (ring.flash > 0.08) {
+        ctx.globalAlpha = alpha * 0.3 * ring.flash;
+        ctx.lineWidth = ring.thickness * 2.2;
+        ctx.strokeStyle = ring.color;
+        ctx.beginPath();
+        ctx.arc(CX, CY, r, startAngle, endAngle);
+        ctx.stroke();
       }
 
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = ring.thickness;
+      ctx.strokeStyle = ring.flash > 0.25 ? '#ffffff' : ring.color;
       ctx.beginPath();
       ctx.arc(CX, CY, r, startAngle, endAngle);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Draw ball trails & balls
     for (const ball of this.balls) {
       if (ball.trail.length > 1) {
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = ball.color;
         for (let i = 1; i < ball.trail.length; i++) {
           const t = i / ball.trail.length;
-          ctx.save();
-          ctx.globalAlpha = t * 0.45;
-          ctx.strokeStyle = ball.color;
+          ctx.globalAlpha = t * 0.42;
           ctx.lineWidth = Math.max(2, ball.radius * 1.45 * t);
-          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(ball.trail[i - 1].x, ball.trail[i - 1].y);
           ctx.lineTo(ball.trail[i].x, ball.trail[i].y);
           ctx.stroke();
-          ctx.restore();
         }
+        ctx.restore();
       }
 
+      drawGlowCircle(ctx, ball.x, ball.y, ball.radius, ball.color, 1.55, 0.24);
       ctx.save();
-      ctx.shadowColor = ball.color;
-      ctx.shadowBlur = 22;
-      ctx.fillStyle = ball.color;
-      ctx.beginPath();
-      ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Inner bright core
-      ctx.shadowBlur = 0;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
       ctx.beginPath();
-      ctx.arc(
-        ball.x - ball.radius * 0.28,
-        ball.y - ball.radius * 0.28,
-        ball.radius * 0.32,
-        0,
-        Math.PI * 2
-      );
+      ctx.arc(ball.x - ball.radius * 0.28, ball.y - ball.radius * 0.28, ball.radius * 0.32, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -437,7 +416,6 @@ export class RingEscapeSim implements Simulation {
       : `RINGS LEFT: ${remaining}  •  BOUNCES: ${this.bounceCount}`;
     drawTitleBanner(ctx, 1080, this.config.titleText, this.palette, sub);
 
-    // Bottom progress bar inside safe zone
     const progress = this.rings.length > 0 ? this.brokenCount / this.rings.length : 1;
     const barW = 540;
     const barH = 14;
@@ -447,7 +425,6 @@ export class RingEscapeSim implements Simulation {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
     drawRoundRectPath(ctx, barX, barY, barW, barH, 7);
     ctx.fill();
-
     ctx.fillStyle = this.palette.accent;
     drawRoundRectPath(ctx, barX, barY, Math.max(14, barW * progress), barH, 7);
     ctx.fill();

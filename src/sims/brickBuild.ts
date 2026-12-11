@@ -47,6 +47,7 @@ export class BrickBuildSim implements Simulation {
   private lockedCount = 0;
   private pulse = 0;
   private completed = false;
+  private outroTimer = 0;
   private wavePhase = 0;
 
   init(seed: number, config: SimConfig): void {
@@ -61,6 +62,7 @@ export class BrickBuildSim implements Simulation {
     this.lockedCount = 0;
     this.pulse = 0;
     this.completed = false;
+    this.outroTimer = 0;
     this.wavePhase = 0;
 
     const density = clamp(Math.round(Number(config.gridDensity ?? 9)), 6, 14);
@@ -96,7 +98,6 @@ export class BrickBuildSim implements Simulation {
           include = true;
           ringColorIdx = Math.floor((Math.atan2(ny, nx) + Math.PI) * 2 + radial * 6);
         } else {
-          // mandala
           include = radial <= 0.52 && (Math.floor(radial * 10) % 2 === 0 || Math.abs(nx) < 0.12 || Math.abs(ny) < 0.12);
           ringColorIdx = Math.floor(radial * 14);
         }
@@ -107,7 +108,6 @@ export class BrickBuildSim implements Simulation {
       }
     }
 
-    // Sort symmetrically from center outward (or bottom up for tower)
     if (pattern === 'tower') {
       rawSlots.sort((a, b) => b.row - a.row || Math.abs(a.col - density / 2) - Math.abs(b.col - density / 2));
     } else {
@@ -136,6 +136,10 @@ export class BrickBuildSim implements Simulation {
     });
   }
 
+  isFinished(): boolean {
+    return this.completed && this.outroTimer >= 1.5;
+  }
+
   step(dt: number, audioTrigger: AudioTriggerFn): void {
     const speedMult = clamp(this.config.speed, 0.35, 2.5);
     const buildSpeed = clamp(Number(this.config.buildSpeed ?? 1.25), 0.5, 3.0) * speedMult;
@@ -145,6 +149,7 @@ export class BrickBuildSim implements Simulation {
     this.pulse = Math.max(0, this.pulse - dt * 3.5);
     if (this.completed) {
       this.wavePhase += dt * 5;
+      this.outroTimer += dt;
     }
 
     this.spawnTimer -= dt;
@@ -172,7 +177,7 @@ export class BrickBuildSim implements Simulation {
             cx,
             cy,
             b.color,
-            6,
+            5,
             () => this.rng.next(),
             60,
             210,
@@ -219,7 +224,6 @@ export class BrickBuildSim implements Simulation {
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
 
-    // Faint blueprint guide slots
     ctx.save();
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.lineWidth = 2;
@@ -231,7 +235,6 @@ export class BrickBuildSim implements Simulation {
     }
     ctx.restore();
 
-    // Locked and flying bricks
     for (const b of this.bricks) {
       if (b.state === 'queued') continue;
 
@@ -256,8 +259,11 @@ export class BrickBuildSim implements Simulation {
 
       ctx.save();
       if (b.flash > 0.1 || b.state === 'flying') {
-        ctx.shadowColor = b.color;
-        ctx.shadowBlur = 18;
+        ctx.globalAlpha = 0.25;
+        drawRoundRectPath(ctx, cx - dw * 0.58, cy - dh * 0.58, dw * 1.16, dh * 1.16, 10);
+        ctx.fillStyle = b.color;
+        ctx.fill();
+        ctx.globalAlpha = 1;
       }
       drawRoundRectPath(ctx, cx - dw * 0.5, cy - dh * 0.5, dw, dh, 8);
       ctx.fillStyle = b.flash > 0.35 ? '#ffffff' : b.color;

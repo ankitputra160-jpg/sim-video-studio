@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, resolveCircleCircle } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -66,6 +67,9 @@ export class PianoRainSim implements Simulation {
   private spawnTimer = 0;
   private melodyStep = 0;
   private notesPlayed = 0;
+  private phraseTarget = 30;
+  private phraseDone = false;
+  private outroTimer = 0;
   private pulse = 0;
 
   init(seed: number, config: SimConfig): void {
@@ -80,9 +84,13 @@ export class PianoRainSim implements Simulation {
     this.spawnTimer = 0.05;
     this.melodyStep = 0;
     this.notesPlayed = 0;
+    this.phraseDone = false;
+    this.outroTimer = 0;
     this.pulse = 0;
 
     const keyCount = clamp(Math.round(Number(config.keyCount ?? 10)), 6, 14);
+    this.phraseTarget = Math.max(24, keyCount * 3);
+
     const totalW = ARENA_RIGHT - ARENA_LEFT;
     const gap = 8;
     const keyW = (totalW - gap * (keyCount - 1)) / keyCount;
@@ -101,7 +109,6 @@ export class PianoRainSim implements Simulation {
       });
     }
 
-    // Optional mid-air harmonic pegs for cascades
     const pegRows = clamp(Math.round(Number(config.pegRows ?? 3)), 0, 5);
     for (let r = 0; r < pegRows; r++) {
       const y = 630 + r * 175;
@@ -120,15 +127,17 @@ export class PianoRainSim implements Simulation {
       }
     }
 
-    // Seed initial drops
     const initialCount = clamp(Math.round(Number(config.ballCount ?? 3)), 1, 10);
     for (let i = 0; i < initialCount; i++) {
       this.spawnDrop(370 + i * 35);
     }
   }
 
+  isFinished(): boolean {
+    return this.phraseDone && this.outroTimer >= 1.0;
+  }
+
   private spawnDrop(y = 370): void {
-    // Pick target lane biased by a pleasant wave/melodic progression
     const keyIdx = (this.melodyStep + this.rng.int(-1, 2) + this.keys.length) % this.keys.length;
     const key = this.keys[keyIdx];
     const targetX = key ? key.x + key.w * 0.5 + this.rng.range(-18, 18) : this.rng.range(160, 920);
@@ -151,9 +160,17 @@ export class PianoRainSim implements Simulation {
     const gravity = Math.max(380, this.config.gravity * 1150 * speedMult);
     const restitution = clamp(this.config.bounce, 0.5, 1.08);
     const dropRate = clamp(Number(this.config.dropRate ?? 2.8) * speedMult, 0.8, 7.0);
-    const trailMax = clamp(Math.round(Number(this.config.trailLength ?? 18)), 0, 35);
+    const trailMax = clamp(Math.round(Number(this.config.trailLength ?? 18)), 0, 22);
 
     this.pulse = Math.max(0, this.pulse - dt * 3.2);
+
+    if (this.notesPlayed >= this.phraseTarget && !this.phraseDone) {
+      this.phraseDone = true;
+      audioTrigger({ type: 'win', profile: 'piano', intensity: 0.9, noteIndex: this.keys.length, pan: 0 });
+    }
+    if (this.phraseDone) {
+      this.outroTimer += dt;
+    }
 
     for (const k of this.keys) {
       k.glow = Math.max(0, k.glow - dt * 2.8);
@@ -166,7 +183,7 @@ export class PianoRainSim implements Simulation {
 
     this.spawnTimer -= dt;
     const maxActiveDrops = clamp(Math.round(Number(this.config.ballCount ?? 3)) * 3 + 4, 4, 24);
-    if (this.spawnTimer <= 0 && this.drops.length < maxActiveDrops) {
+    if (!this.phraseDone && this.spawnTimer <= 0 && this.drops.length < maxActiveDrops) {
       this.spawnDrop(365);
       this.spawnTimer = 1 / dropRate;
     }
@@ -185,7 +202,6 @@ export class PianoRainSim implements Simulation {
         if (d.vx > 0) d.vx = -d.vx * 0.9;
       }
 
-      // Mid-air pegs
       for (const p of this.pegs) {
         if (Math.abs(p.y - d.y) > p.radius + d.radius + 4) continue;
         const impact = resolveCircleCircle(
@@ -201,7 +217,7 @@ export class PianoRainSim implements Simulation {
             d.x,
             d.y,
             p.color,
-            5,
+            4,
             () => this.rng.next(),
             80,
             240,
@@ -212,14 +228,13 @@ export class PianoRainSim implements Simulation {
           audioTrigger({
             type: 'piano',
             profile: 'piano',
-            intensity: clamp(impact / 900, 0.2, 0.45),
+            intensity: clamp(impact / 900, 0.25, 0.55),
             noteIndex: (this.notesPlayed + 7) % 15,
             pan: clamp((d.x - 540) / 460, -0.85, 0.85),
           });
         }
       }
 
-      // Piano key strike check
       if (d.y + d.radius >= KEY_TOP_Y && d.vy > 0) {
         const hitKey =
           this.keys.find((k) => d.x >= k.x - 6 && d.x <= k.x + k.w + 6) ??
@@ -238,7 +253,7 @@ export class PianoRainSim implements Simulation {
             d.x,
             KEY_TOP_Y,
             hitKey.color,
-            14,
+            10,
             () => this.rng.next(),
             140,
             420,
@@ -262,7 +277,9 @@ export class PianoRainSim implements Simulation {
           d.vy = -Math.max(460, Math.abs(d.vy) * clamp(restitution, 0.65, 0.96));
           d.vx += this.rng.range(-120, 120);
         } else {
-          this.drops.splice(i, 1);
+          const last = this.drops.length - 1;
+          if (i !== last) this.drops[i] = this.drops[last];
+          this.drops.pop();
           continue;
         }
       }
@@ -288,55 +305,42 @@ export class PianoRainSim implements Simulation {
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
 
-    // Upward light beams from struck piano keys
+    // Fast flat layered vertical light beams (zero createLinearGradient per frame)
+    ctx.save();
     for (const k of this.keys) {
       if (k.beamAlpha <= 0.02) continue;
-      const grad = ctx.createLinearGradient(0, KEY_TOP_Y, 0, 560);
-      grad.addColorStop(0, `${k.color}55`);
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.save();
-      ctx.globalAlpha = k.beamAlpha;
-      ctx.fillStyle = grad;
-      ctx.fillRect(k.x, 560, k.w, KEY_TOP_Y - 560);
-      ctx.restore();
+      ctx.fillStyle = k.color;
+      ctx.globalAlpha = k.beamAlpha * 0.24;
+      ctx.fillRect(k.x, 1050, k.w, KEY_TOP_Y - 1050);
+      ctx.globalAlpha = k.beamAlpha * 0.13;
+      ctx.fillRect(k.x, 780, k.w, 270);
+      ctx.globalAlpha = k.beamAlpha * 0.05;
+      ctx.fillRect(k.x, 560, k.w, 220);
     }
+    ctx.restore();
 
-    // Pegs
     for (const p of this.pegs) {
-      ctx.save();
-      ctx.shadowColor = p.color;
-      ctx.shadowBlur = p.flash > 0.1 ? 22 : 8;
-      ctx.fillStyle = p.flash > 0.3 ? '#ffffff' : p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      drawGlowCircle(ctx, p.x, p.y, p.radius, p.flash > 0.3 ? '#ffffff' : p.color, 1.45, p.flash > 0.1 ? 0.35 : 0.15);
     }
 
-    // Drops & trails
     for (const d of this.drops) {
       if (d.trail.length > 1) {
+        ctx.save();
+        ctx.strokeStyle = d.color;
+        ctx.lineCap = 'round';
         for (let i = 1; i < d.trail.length; i++) {
           const t = i / d.trail.length;
-          ctx.save();
           ctx.globalAlpha = t * 0.42;
-          ctx.strokeStyle = d.color;
           ctx.lineWidth = d.radius * 1.2 * t;
-          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(d.trail[i - 1].x, d.trail[i - 1].y);
           ctx.lineTo(d.trail[i].x, d.trail[i].y);
           ctx.stroke();
-          ctx.restore();
         }
+        ctx.restore();
       }
+      drawGlowCircle(ctx, d.x, d.y, d.radius, d.color, 1.45, 0.22);
       ctx.save();
-      ctx.shadowColor = d.color;
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = d.color;
-      ctx.beginPath();
-      ctx.arc(d.x, d.y, d.radius, 0, Math.PI * 2);
-      ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,0.65)';
       ctx.beginPath();
       ctx.arc(d.x - 5, d.y - 5, d.radius * 0.35, 0, Math.PI * 2);
@@ -344,12 +348,16 @@ export class PianoRainSim implements Simulation {
       ctx.restore();
     }
 
-    // Neon piano bars
     for (const k of this.keys) {
       const ky = k.y + k.pressOffset;
       ctx.save();
-      ctx.shadowColor = k.color;
-      ctx.shadowBlur = 10 + k.glow * 28;
+      if (k.glow > 0.1) {
+        ctx.globalAlpha = 0.25 * k.glow;
+        drawRoundRectPath(ctx, k.x - 4, ky - 4, k.w + 8, k.h + 8, 16);
+        ctx.fillStyle = k.color;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
       drawRoundRectPath(ctx, k.x, ky, k.w, k.h, 14);
       ctx.fillStyle = k.glow > 0.25 ? '#ffffff' : `${k.color}cc`;
       ctx.fill();
@@ -367,7 +375,7 @@ export class PianoRainSim implements Simulation {
       1080,
       this.config.titleText,
       this.palette,
-      `NOTES PLAYED: ${this.notesPlayed}`
+      this.phraseDone ? `MELODY COMPLETE (${this.notesPlayed} NOTES)` : `NOTES: ${this.notesPlayed} / ${this.phraseTarget}`
     );
 
     ctx.restore();

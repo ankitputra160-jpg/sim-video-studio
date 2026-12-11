@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, nearestPointOnSegment } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -52,7 +53,10 @@ export class LineArenaSim implements Simulation {
   private labels: FloatingLabel[] = [];
   private noteStep = 0;
   private pulse = 0;
+  private elapsed = 0;
+  private shrinkScale = 1;
   private winAnnounced = false;
+  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
@@ -63,10 +67,13 @@ export class LineArenaSim implements Simulation {
     this.labels = [];
     this.noteStep = 0;
     this.pulse = 0;
+    this.elapsed = 0;
+    this.shrinkScale = 1;
     this.winAnnounced = false;
+    this.outroTimer = 0;
 
     const count = clamp(Math.round(Number(config.ballCount ?? 6)), 2, 12);
-    const baseSpeed = 330 * clamp(config.speed, 0.4, 2.2);
+    const baseSpeed = 340 * clamp(config.speed, 0.4, 2.2);
     const spawnR = 260;
 
     for (let i = 0; i < count; i++) {
@@ -91,16 +98,22 @@ export class LineArenaSim implements Simulation {
     }
   }
 
+  isFinished(): boolean {
+    return this.winAnnounced && this.outroTimer >= 1.5;
+  }
+
   private isInsideArena(x: number, y: number, margin = 12): boolean {
     const isCircle = String(this.config.arenaShape ?? 'box') === 'circle';
     if (isCircle) {
-      return Math.hypot(x - CX, y - CY) < CIRCLE_R - margin;
+      return Math.hypot(x - CX, y - CY) < CIRCLE_R * this.shrinkScale - margin;
     }
+    const hw = ARENA_HALF_W * this.shrinkScale;
+    const hh = ARENA_HALF_H * this.shrinkScale;
     return (
-      x > CX - ARENA_HALF_W + margin &&
-      x < CX + ARENA_HALF_W - margin &&
-      y > CY - ARENA_HALF_H + margin &&
-      y < CY + ARENA_HALF_H - margin
+      x > CX - hw + margin &&
+      x < CX + hw - margin &&
+      y > CY - hh + margin &&
+      y < CY + hh - margin
     );
   }
 
@@ -133,7 +146,7 @@ export class LineArenaSim implements Simulation {
       agent.x,
       agent.y,
       agent.color,
-      34,
+      24,
       () => this.rng.next(),
       140,
       540,
@@ -163,6 +176,14 @@ export class LineArenaSim implements Simulation {
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
+    this.elapsed += dt;
+    if (this.winAnnounced) {
+      this.outroTimer += dt;
+    } else if (this.elapsed > 9) {
+      // Gentle arena shrink guarantees a thrilling last-survivor finish
+      this.shrinkScale = clamp(1 - (this.elapsed - 9) * 0.032, 0.42, 1);
+    }
+
     this.pulse = Math.max(0, this.pulse - dt * 3);
     const agility = clamp(Number(this.config.turnAgility ?? 3.6), 1.5, 6.5);
     const trailLife = clamp(Number(this.config.trailDuration ?? 5.5), 1.5, 12.0);
@@ -172,13 +193,11 @@ export class LineArenaSim implements Simulation {
     for (const a of this.agents) {
       if (!a.alive) continue;
 
-      // Age & trim trail
       for (const pt of a.trail) pt.age += dt;
-      while (a.trail.length > 2 && a.trail[0].age > trailLife) {
+      while (a.trail.length > 2 && (a.trail[0].age > trailLife || a.trail.length > 140)) {
         a.trail.shift();
       }
 
-      // Smart lookahead steering to create dramatic near-misses
       a.steerTimer -= dt;
       if (a.steerTimer <= 0) {
         a.turnBias = this.rng.chance(0.5) ? 1 : -1;
@@ -206,7 +225,6 @@ export class LineArenaSim implements Simulation {
         else if (rightSafe && !leftSafe) a.angle += agility * dt * 1.35;
         else a.angle += a.turnBias * agility * dt * 1.35;
       } else {
-        // Gentle wandering weave
         a.angle += a.turnBias * 0.45 * agility * 0.35 * dt;
       }
 
@@ -220,20 +238,22 @@ export class LineArenaSim implements Simulation {
         a.sampleDist = 0;
       }
 
-      // Arena boundary check
       if (!this.isInsideArena(a.x, a.y, 10)) {
-        if (allowWrap) {
+        if (allowWrap && this.elapsed < 18) {
+          const hw = ARENA_HALF_W * this.shrinkScale;
+          const hh = ARENA_HALF_H * this.shrinkScale;
+          const cr = CIRCLE_R * this.shrinkScale;
           if (isCircle) {
             const dx = a.x - CX;
             const dy = a.y - CY;
             const d = Math.hypot(dx, dy) || 1;
-            a.x = CX - (dx / d) * (CIRCLE_R - 18);
-            a.y = CY - (dy / d) * (CIRCLE_R - 18);
+            a.x = CX - (dx / d) * (cr - 18);
+            a.y = CY - (dy / d) * (cr - 18);
           } else {
-            if (a.x < CX - ARENA_HALF_W + 10) a.x = CX + ARENA_HALF_W - 14;
-            else if (a.x > CX + ARENA_HALF_W - 10) a.x = CX - ARENA_HALF_W + 14;
-            if (a.y < CY - ARENA_HALF_H + 10) a.y = CY + ARENA_HALF_H - 14;
-            else if (a.y > CY + ARENA_HALF_H - 10) a.y = CY - ARENA_HALF_H + 14;
+            if (a.x < CX - hw + 10) a.x = CX + hw - 14;
+            else if (a.x > CX + hw - 10) a.x = CX - hw + 14;
+            if (a.y < CY - hh + 10) a.y = CY + hh - 14;
+            else if (a.y > CY + hh - 10) a.y = CY - hh + 14;
           }
           a.trail.push({ x: a.x, y: a.y, age: 0 });
           this.noteStep++;
@@ -250,26 +270,27 @@ export class LineArenaSim implements Simulation {
         }
       }
 
-      // Trail collision check
       if (this.isPointNearAnyTrail(a.x, a.y, a, 12)) {
         this.eliminate(a, audioTrigger);
       }
     }
 
     const alive = this.agents.filter((ag) => ag.alive);
-    if (alive.length === 1 && !this.winAnnounced) {
+    if (alive.length <= 1 && !this.winAnnounced) {
       this.winAnnounced = true;
       const champ = alive[0];
-      this.labels.push({
-        x: CX,
-        y: CY,
-        vy: -35,
-        text: `WINNER #${champ.id}!`,
-        color: champ.color,
-        size: 60,
-        life: 2.0,
-        maxLife: 2.0,
-      });
+      if (champ) {
+        this.labels.push({
+          x: CX,
+          y: CY,
+          vy: -35,
+          text: `WINNER #${champ.id}!`,
+          color: champ.color,
+          size: 60,
+          life: 2.0,
+          maxLife: 2.0,
+        });
+      }
       audioTrigger({ type: 'win', profile: 'arena', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
     }
 
@@ -286,56 +307,58 @@ export class LineArenaSim implements Simulation {
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
 
     const isCircle = String(this.config.arenaShape ?? 'box') === 'circle';
+    const shrinking = this.shrinkScale < 0.99;
+    const hw = ARENA_HALF_W * this.shrinkScale;
+    const hh = ARENA_HALF_H * this.shrinkScale;
+    const cr = CIRCLE_R * this.shrinkScale;
+
     ctx.save();
     ctx.lineWidth = 8;
-    ctx.strokeStyle = this.palette.border;
+    ctx.strokeStyle = shrinking ? '#ff3b6b' : this.palette.border;
     ctx.fillStyle = 'rgba(255,255,255,0.025)';
     if (isCircle) {
       ctx.beginPath();
-      ctx.arc(CX, CY, CIRCLE_R, 0, Math.PI * 2);
+      ctx.arc(CX, CY, cr, 0, Math.PI * 2);
     } else {
-      drawRoundRectPath(ctx, CX - ARENA_HALF_W, CY - ARENA_HALF_H, ARENA_HALF_W * 2, ARENA_HALF_H * 2, 32);
+      drawRoundRectPath(ctx, CX - hw, CY - hh, hw * 2, hh * 2, 32);
     }
     ctx.fill();
     ctx.stroke();
     ctx.restore();
 
-    // Draw trails & active heads
     for (const a of this.agents) {
       if (!a.alive) continue;
       if (a.trail.length > 1) {
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.shadowColor = a.color;
-        ctx.shadowBlur = 14;
         ctx.strokeStyle = a.color;
-        ctx.lineWidth = 10;
+
+        // Outer soft halo pass + crisp inner core (zero shadowBlur)
+        ctx.globalAlpha = 0.25;
+        ctx.lineWidth = 18;
         ctx.beginPath();
         ctx.moveTo(a.trail[0].x, a.trail[0].y);
         for (let i = 1; i < a.trail.length; i++) {
           const prev = a.trail[i - 1];
           const cur = a.trail[i];
-          if (Math.hypot(cur.x - prev.x, cur.y - prev.y) > 120) {
-            ctx.moveTo(cur.x, cur.y);
-          } else {
-            ctx.lineTo(cur.x, cur.y);
-          }
+          if (Math.hypot(cur.x - prev.x, cur.y - prev.y) > 120) ctx.moveTo(cur.x, cur.y);
+          else ctx.lineTo(cur.x, cur.y);
         }
+        ctx.stroke();
+
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 9;
         ctx.stroke();
         ctx.restore();
       }
 
+      drawGlowCircle(ctx, a.x, a.y, 13, a.color, 1.75, 0.28);
       ctx.save();
-      ctx.shadowColor = a.color;
-      ctx.shadowBlur = 24;
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
-      ctx.arc(a.x, a.y, 13, 0, Math.PI * 2);
+      ctx.arc(a.x, a.y, 8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = a.color;
-      ctx.stroke();
       ctx.restore();
     }
 

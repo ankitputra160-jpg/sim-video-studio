@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, resolveCircleCircle } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -60,6 +61,7 @@ export class BallBattleSim implements Simulation {
   private powerUpTimer = 2.4;
   private noteStep = 0;
   private winAnnounced = false;
+  private outroTimer = 0;
   private screenFlash = 0;
 
   init(seed: number, config: SimConfig): void {
@@ -75,6 +77,7 @@ export class BallBattleSim implements Simulation {
     this.powerUpTimer = 2.2;
     this.noteStep = 0;
     this.winAnnounced = false;
+    this.outroTimer = 0;
     this.screenFlash = 0;
 
     const count = clamp(Math.round(Number(config.ballCount ?? 6)), 2, 12);
@@ -107,6 +110,10 @@ export class BallBattleSim implements Simulation {
     }
   }
 
+  isFinished(): boolean {
+    return this.winAnnounced && this.outroTimer >= 1.5;
+  }
+
   private getArenaBounds(): { radius: number; isBox: boolean } {
     const isBox = String(this.config.arenaShape ?? 'circle') === 'roundedBox';
     return { radius: this.arenaRadius, isBox };
@@ -114,6 +121,9 @@ export class BallBattleSim implements Simulation {
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
     this.elapsed += dt;
+    if (this.winAnnounced) {
+      this.outroTimer += dt;
+    }
     this.screenFlash = Math.max(0, this.screenFlash - dt * 3);
 
     const speedMult = clamp(this.config.speed, 0.3, 2.5);
@@ -122,17 +132,20 @@ export class BallBattleSim implements Simulation {
     const shrinkEnabled = this.config.shrinkArena !== false;
     const powerUpsEnabled = this.config.powerUps !== false;
 
-    const shrinkStart = Math.max(3, this.config.duration * 0.4);
+    const targetDur = this.config.autoDuration
+      ? Math.min(24, (this.config.maxDuration ?? 45) * 0.58)
+      : this.config.duration;
+    const shrinkStart = Math.max(3, targetDur * 0.32);
+
     if (shrinkEnabled && this.elapsed > shrinkStart && !this.winAnnounced) {
       const shrinkProgress = clamp(
-        (this.elapsed - shrinkStart) / Math.max(3, this.config.duration - shrinkStart),
+        (this.elapsed - shrinkStart) / Math.max(3, targetDur - shrinkStart),
         0,
         1
       );
-      this.arenaRadius = INITIAL_ARENA_R - shrinkProgress * 220;
+      this.arenaRadius = INITIAL_ARENA_R - shrinkProgress * 235;
     }
 
-    // Spawn periodic powerups
     if (powerUpsEnabled && !this.winAnnounced) {
       this.powerUpTimer -= dt;
       if (this.powerUpTimer <= 0 && this.powerUps.length < 2) {
@@ -154,22 +167,20 @@ export class BallBattleSim implements Simulation {
     }
 
     const { radius: boundR, isBox } = this.getArenaBounds();
-    const minFighterSpeed = 285 * speedMult;
-    const maxFighterSpeed = 920 * speedMult;
+    const minFighterSpeed = 295 * speedMult;
+    const maxFighterSpeed = 940 * speedMult;
 
     for (const f of this.fighters) {
       if (!f.alive) continue;
       f.flash = Math.max(0, f.flash - dt * 5);
       f.boostTimer = Math.max(0, f.boostTimer - dt);
 
-      // Radius scales subtly with HP percentage
       const hpRatio = clamp(f.hp / f.maxHp, 0.2, 1.5);
       const baseR = clamp(50 - this.fighters.length * 1.2, 28, 46);
       f.radius = baseR * (0.72 + 0.34 * hpRatio);
 
       f.vy += gravity * dt;
 
-      // Maintain high kinetic energy so battle never stalls
       const curSp = Math.hypot(f.vx, f.vy);
       if (curSp < minFighterSpeed && curSp > 1e-4) {
         const s = minFighterSpeed / curSp;
@@ -186,7 +197,6 @@ export class BallBattleSim implements Simulation {
 
       const pan = clamp((f.x - CX) / 450, -0.85, 0.85);
 
-      // Arena boundary collision
       if (isBox) {
         if (f.x - f.radius < CX - boundR) {
           f.x = CX - boundR + f.radius;
@@ -219,7 +229,6 @@ export class BallBattleSim implements Simulation {
         }
       }
 
-      // PowerUp pickups
       for (let pi = this.powerUps.length - 1; pi >= 0; pi--) {
         const pu = this.powerUps[pi];
         if (Math.hypot(f.x - pu.x, f.y - pu.y) <= f.radius + pu.radius) {
@@ -253,7 +262,7 @@ export class BallBattleSim implements Simulation {
             pu.x,
             pu.y,
             pu.kind === 'heal' ? '#4ade80' : '#facc15',
-            14,
+            12,
             () => this.rng.next(),
             120,
             340,
@@ -267,7 +276,6 @@ export class BallBattleSim implements Simulation {
         }
       }
 
-      // Trail
       const last = f.trail[f.trail.length - 1];
       if (!last || Math.hypot(f.x - last.x, f.y - last.y) > 7) {
         f.trail.push({ x: f.x, y: f.y });
@@ -275,7 +283,6 @@ export class BallBattleSim implements Simulation {
       }
     }
 
-    // Fighter-vs-fighter collisions and damage exchange
     for (let i = 0; i < this.fighters.length; i++) {
       const a = this.fighters[i];
       if (!a.alive) continue;
@@ -289,7 +296,7 @@ export class BallBattleSim implements Simulation {
           const hitY = (a.y + b.y) * 0.5;
           const pan = clamp((hitX - CX) / 440, -0.85, 0.85);
 
-          const baseDmg = clamp(Math.round(impact / 42), 5, 22);
+          const baseDmg = clamp(Math.round(impact / 38), 6, 24);
           const dmgToB = Math.round(baseDmg * (a.boostTimer > 0 ? 1.85 : 1) * this.rng.range(0.85, 1.15));
           const dmgToA = Math.round(baseDmg * (b.boostTimer > 0 ? 1.85 : 1) * this.rng.range(0.85, 1.15));
 
@@ -304,7 +311,7 @@ export class BallBattleSim implements Simulation {
             hitX,
             hitY,
             '#ffffff',
-            8,
+            6,
             () => this.rng.next(),
             140,
             400,
@@ -330,35 +337,36 @@ export class BallBattleSim implements Simulation {
       }
     }
 
-    // Check victory
     const aliveList = this.fighters.filter((f) => f.alive);
-    if (aliveList.length === 1 && !this.winAnnounced) {
+    if (aliveList.length <= 1 && !this.winAnnounced) {
       this.winAnnounced = true;
       const champ = aliveList[0];
       this.screenFlash = 0.8;
-      spawnParticles(
-        this.particles,
-        champ.x,
-        champ.y,
-        champ.color,
-        45,
-        () => this.rng.next(),
-        180,
-        620,
-        4,
-        10,
-        1.0
-      );
-      this.labels.push({
-        x: CX,
-        y: CY - 140,
-        vy: -35,
-        text: `CHAMPION #${champ.id}!`,
-        color: champ.color,
-        size: 62,
-        life: 2.2,
-        maxLife: 2.2,
-      });
+      if (champ) {
+        spawnParticles(
+          this.particles,
+          champ.x,
+          champ.y,
+          champ.color,
+          36,
+          () => this.rng.next(),
+          180,
+          620,
+          4,
+          10,
+          1.0
+        );
+        this.labels.push({
+          x: CX,
+          y: CY - 140,
+          vy: -35,
+          text: `CHAMPION #${champ.id}!`,
+          color: champ.color,
+          size: 62,
+          life: 2.2,
+          maxLife: 2.2,
+        });
+      }
       audioTrigger({ type: 'win', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
     }
 
@@ -382,7 +390,7 @@ export class BallBattleSim implements Simulation {
       victim.x,
       victim.y,
       victim.color,
-      36,
+      26,
       () => this.rng.next(),
       160,
       580,
@@ -421,15 +429,24 @@ export class BallBattleSim implements Simulation {
     const { radius: boundR, isBox } = this.getArenaBounds();
     const shrinking = boundR < INITIAL_ARENA_R - 4;
 
-    // Arena border
     ctx.save();
+    if (shrinking) {
+      ctx.globalAlpha = 0.25;
+      ctx.lineWidth = 22;
+      ctx.strokeStyle = '#ff3b6b';
+      if (isBox) {
+        drawRoundRectPath(ctx, CX - boundR, CY - boundR, boundR * 2, boundR * 2, 46);
+      } else {
+        ctx.beginPath();
+        ctx.arc(CX, CY, boundR, 0, Math.PI * 2);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
     ctx.lineWidth = 10;
     ctx.strokeStyle = shrinking ? '#ff3b6b' : this.palette.border;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
-    if (shrinking) {
-      ctx.shadowColor = '#ff3b6b';
-      ctx.shadowBlur = 26;
-    }
     if (isBox) {
       drawRoundRectPath(ctx, CX - boundR, CY - boundR, boundR * 2, boundR * 2, 46);
     } else {
@@ -440,18 +457,11 @@ export class BallBattleSim implements Simulation {
     ctx.stroke();
     ctx.restore();
 
-    // Power-ups
     for (const pu of this.powerUps) {
       const scale = 1 + Math.sin(pu.pulse) * 0.14;
       const color = pu.kind === 'heal' ? '#4ade80' : '#facc15';
+      drawGlowCircle(ctx, pu.x, pu.y, pu.radius * scale, color, 1.5, 0.24);
       ctx.save();
-      ctx.shadowColor = color;
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(pu.x, pu.y, pu.radius * scale, 0, Math.PI * 2);
-      ctx.fill();
-
       ctx.fillStyle = '#090b14';
       ctx.font = '900 22px "Inter", system-ui, sans-serif';
       ctx.textAlign = 'center';
@@ -460,18 +470,17 @@ export class BallBattleSim implements Simulation {
       ctx.restore();
     }
 
-    // Fighters
     for (const f of this.fighters) {
       if (!f.alive) continue;
 
       if (f.trail.length > 1) {
         ctx.save();
+        ctx.strokeStyle = f.color;
+        ctx.lineCap = 'round';
         for (let i = 1; i < f.trail.length; i++) {
           const t = i / f.trail.length;
           ctx.globalAlpha = t * 0.35;
-          ctx.strokeStyle = f.color;
           ctx.lineWidth = f.radius * 1.25 * t;
-          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(f.trail[i - 1].x, f.trail[i - 1].y);
           ctx.lineTo(f.trail[i].x, f.trail[i].y);
@@ -491,19 +500,14 @@ export class BallBattleSim implements Simulation {
         ctx.setLineDash([]);
       }
 
-      ctx.shadowColor = f.color;
-      ctx.shadowBlur = f.flash > 0.1 ? 30 : 16;
-      ctx.fillStyle = f.flash > 0.35 ? '#ffffff' : f.color;
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
-      ctx.fill();
+      drawGlowCircle(ctx, f.x, f.y, f.radius, f.flash > 0.35 ? '#ffffff' : f.color, 1.38, f.flash > 0.1 ? 0.35 : 0.2);
 
-      ctx.shadowBlur = 0;
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
       ctx.stroke();
 
-      // HP Text
       ctx.fillStyle = '#070912';
       ctx.font = `900 ${Math.round(f.radius * 0.62)}px "Inter", system-ui, sans-serif`;
       ctx.textAlign = 'center';
@@ -522,7 +526,6 @@ export class BallBattleSim implements Simulation {
         : `${alive.length} / ${this.fighters.length} REMAINING`;
     drawTitleBanner(ctx, 1080, this.config.titleText, this.palette, subtitle);
 
-    // Bottom HP bar roster inside safe zone
     ctx.save();
     const cols = Math.min(4, this.fighters.length);
     const cardW = 200;

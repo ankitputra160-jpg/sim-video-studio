@@ -1,5 +1,11 @@
 import { getPalette, type ColorPalette } from '../engine/palettes';
-import { clamp, isAngleInArc, normalizeAngle, resolveCircleCircle } from '../engine/physics';
+import {
+  clamp,
+  isAngleInArc,
+  normalizeAngle,
+  resolveCircleCircle,
+  SpatialHashGrid,
+} from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
   drawStudioBackground,
@@ -35,6 +41,7 @@ export class BallDoublerSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private grid = new SpatialHashGrid<DoublerBall>(64);
 
   private balls: DoublerBall[] = [];
   private particles: Particle[] = [];
@@ -42,10 +49,11 @@ export class BallDoublerSim implements Simulation {
 
   private nextId = 1;
   private gateAngle = 0;
-  private gateSpan = (68 * Math.PI) / 180;
+  private gateSpan = (76 * Math.PI) / 180;
   private noteStep = 0;
   private pulse = 0;
   private maxReached = false;
+  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
@@ -59,10 +67,11 @@ export class BallDoublerSim implements Simulation {
     this.noteStep = 0;
     this.pulse = 0;
     this.maxReached = false;
+    this.outroTimer = 0;
 
     const startCount = clamp(Math.round(Number(config.ballCount ?? 1)), 1, 6);
     const radius = clamp(Number(config.ballSize ?? 17), 10, 26);
-    const baseSpeed = 410 * clamp(config.speed, 0.35, 2.4);
+    const baseSpeed = 420 * clamp(config.speed, 0.35, 2.4);
 
     for (let i = 0; i < startCount; i++) {
       const a = this.rng.range(0, Math.PI * 2);
@@ -76,17 +85,24 @@ export class BallDoublerSim implements Simulation {
         vy: Math.sin(a) * baseSpeed - 60,
         radius,
         color: this.palette.colors[i % this.palette.colors.length],
-        cooldown: 0.4,
+        cooldown: 0.25,
         trail: [],
       });
     }
   }
 
+  isFinished(): boolean {
+    return this.maxReached && this.outroTimer >= 1.2;
+  }
+
   step(dt: number, audioTrigger: AudioTriggerFn): void {
+    if (this.maxReached) {
+      this.outroTimer += dt;
+    }
     const speedMult = clamp(this.config.speed, 0.35, 2.4);
     const gravity = this.config.gravity * 760;
     const restitution = clamp(this.config.bounce, 0.6, 1.12);
-    const maxBalls = clamp(Math.round(Number(this.config.maxBalls ?? 64)), 12, 128);
+    const maxBalls = clamp(Math.round(Number(this.config.maxBalls ?? 48)), 12, 64);
     const gateSpeed = clamp(Number(this.config.gateSpeed ?? 1.2), 0.2, 3.0) * speedMult;
     const triggerMode = String(this.config.triggerMode ?? 'gate');
 
@@ -100,7 +116,7 @@ export class BallDoublerSim implements Simulation {
       b.vy += gravity * dt;
 
       const sp = Math.hypot(b.vx, b.vy);
-      const minSp = 280 * speedMult;
+      const minSp = 290 * speedMult;
       const maxSp = 1050 * speedMult;
       if (sp < minSp && sp > 1e-4) {
         b.vx = (b.vx / sp) * minSp;
@@ -137,12 +153,14 @@ export class BallDoublerSim implements Simulation {
           const pan = clamp((b.x - CX) / 420, -0.85, 0.85);
 
           if (hitMultiplier && b.cooldown <= 0 && this.balls.length + newlySpawned.length < maxBalls) {
-            b.cooldown = 0.55;
+            b.cooldown = 0.45;
             this.noteStep++;
             this.pulse = 0.7;
 
-            const newColor = this.palette.colors[(this.nextId) % this.palette.colors.length];
-            const splitAngle = Math.atan2(b.vy, b.vx) + this.rng.range(0.25, 0.55) * (this.nextId % 2 === 0 ? 1 : -1);
+            const newColor = this.palette.colors[this.nextId % this.palette.colors.length];
+            const splitAngle =
+              Math.atan2(b.vy, b.vx) +
+              this.rng.range(0.25, 0.55) * (this.nextId % 2 === 0 ? 1 : -1);
             const curSpeed = Math.hypot(b.vx, b.vy);
             newlySpawned.push({
               id: this.nextId++,
@@ -152,7 +170,7 @@ export class BallDoublerSim implements Simulation {
               vy: Math.sin(splitAngle) * curSpeed,
               radius: b.radius,
               color: newColor,
-              cooldown: 0.65,
+              cooldown: 0.55,
               trail: [],
             });
 
@@ -161,7 +179,7 @@ export class BallDoublerSim implements Simulation {
               b.x,
               b.y,
               newColor,
-              10,
+              6,
               () => this.rng.next(),
               120,
               360,
@@ -214,12 +232,10 @@ export class BallDoublerSim implements Simulation {
       }
     }
 
-    // Ball-to-ball collisions
-    for (let i = 0; i < this.balls.length; i++) {
-      for (let j = i + 1; j < this.balls.length; j++) {
-        resolveCircleCircle(this.balls[i], this.balls[j], Math.min(0.96, restitution));
-      }
-    }
+    // Spatial hash O(N) broadphase for swarm collisions
+    this.grid.forEachPair(this.balls, (a, b) => {
+      resolveCircleCircle(a, b, Math.min(0.96, restitution));
+    });
 
     stepParticles(this.particles, dt, gravity * 0.3);
     stepFloatingLabels(this.labels, dt);
@@ -233,7 +249,6 @@ export class BallDoublerSim implements Simulation {
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
 
-    // Outer containment ring
     ctx.save();
     ctx.lineWidth = 14;
     ctx.strokeStyle = this.palette.border;
@@ -241,13 +256,13 @@ export class BallDoublerSim implements Simulation {
     ctx.arc(CX, CY, RING_R, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Glowing multiplier gate arc (or full ring highlight in wall mode)
     const triggerMode = String(this.config.triggerMode ?? 'gate');
-    ctx.lineWidth = 18;
     ctx.lineCap = 'round';
     ctx.strokeStyle = this.palette.accent;
-    ctx.shadowColor = this.palette.accent;
-    ctx.shadowBlur = 24;
+
+    // Halo + solid arc (zero shadowBlur)
+    ctx.globalAlpha = 0.25;
+    ctx.lineWidth = 30;
     ctx.beginPath();
     if (triggerMode === 'wall') {
       ctx.arc(CX, CY, RING_R, 0, Math.PI * 2);
@@ -255,18 +270,21 @@ export class BallDoublerSim implements Simulation {
       ctx.arc(CX, CY, RING_R, this.gateAngle - this.gateSpan * 0.5, this.gateAngle + this.gateSpan * 0.5);
     }
     ctx.stroke();
+
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 18;
+    ctx.stroke();
     ctx.restore();
 
-    // Balls & trails
     for (const b of this.balls) {
       if (b.trail.length > 1) {
         ctx.save();
+        ctx.strokeStyle = b.color;
+        ctx.lineCap = 'round';
         for (let i = 1; i < b.trail.length; i++) {
           const t = i / b.trail.length;
           ctx.globalAlpha = t * 0.35;
-          ctx.strokeStyle = b.color;
           ctx.lineWidth = b.radius * 1.2 * t;
-          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(b.trail[i - 1].x, b.trail[i - 1].y);
           ctx.lineTo(b.trail[i].x, b.trail[i].y);
@@ -290,7 +308,7 @@ export class BallDoublerSim implements Simulation {
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
 
-    const maxBalls = clamp(Math.round(Number(this.config.maxBalls ?? 64)), 12, 128);
+    const maxBalls = clamp(Math.round(Number(this.config.maxBalls ?? 48)), 12, 64);
     drawTitleBanner(
       ctx,
       1080,

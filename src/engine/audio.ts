@@ -13,7 +13,7 @@ export const MUSICAL_SCALES: Record<string, MusicalScale> = {
     id: 'pentatonic',
     name: 'Major Pentatonic',
     semitones: [0, 2, 4, 7, 9],
-    rootMidi: 60, // C4
+    rootMidi: 60,
   },
   lydian: {
     id: 'lydian',
@@ -25,13 +25,13 @@ export const MUSICAL_SCALES: Record<string, MusicalScale> = {
     id: 'minorPent',
     name: 'Minor Pentatonic',
     semitones: [0, 3, 5, 7, 10],
-    rootMidi: 57, // A3
+    rootMidi: 57,
   },
   hirajoshi: {
     id: 'hirajoshi',
     name: 'Hirajoshi Zen',
     semitones: [0, 2, 3, 7, 8],
-    rootMidi: 62, // D4
+    rootMidi: 62,
   },
   chromatic: {
     id: 'chromatic',
@@ -43,8 +43,10 @@ export const MUSICAL_SCALES: Record<string, MusicalScale> = {
 
 export const SCALE_LIST: MusicalScale[] = Object.values(MUSICAL_SCALES);
 
-const BG_STEP_INTERVAL = 0.25; // 120 BPM 8th-note groove
+const BG_STEP_INTERVAL = 0.25;
 const BG_ARP_PATTERN = [0, 2, 4, 3, 5, 4, 2, 1];
+const MAX_LIVE_VOICES = 10;
+const MIN_LIVE_TRIGGER_SPACING = 0.025; // 25ms throttle on mobile
 
 const noiseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>();
 
@@ -55,11 +57,10 @@ function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   const length = Math.floor(sampleRate * 0.5);
   const buffer = ctx.createBuffer(1, length, sampleRate);
   const data = buffer.getChannelData(0);
-  // Deterministic white noise buffer
   let s = 0x9e3779b9;
   for (let i = 0; i < length; i++) {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
-    data[i] = (s / 2147483648) - 1;
+    data[i] = s / 2147483648 - 1;
   }
   noiseBufferCache.set(ctx, buffer);
   return buffer;
@@ -80,8 +81,7 @@ export function getScaleFrequency(
 }
 
 /**
- * Broadcast-loud master bus: 100% default volume with makeup gain + soft limiter
- * so both live WebAudio and OfflineAudioContext MP4 exports stay loud and punchy without clipping.
+ * Broadcast-loud master bus: 100% default volume with makeup gain + soft limiter.
  */
 export function createMasterBus(ctx: BaseAudioContext, volume = 1.0): AudioNode {
   const makeup = ctx.createGain();
@@ -119,10 +119,6 @@ function connectWithPan(
   }
 }
 
-/**
- * Schedules one rhythmic + melodic step of the always-on continuous background bed.
- * Keeps energy and musical continuity between collisions in both preview and MP4 export.
- */
 export function scheduleBackgroundStep(
   ctx: BaseAudioContext,
   destination: AudioNode,
@@ -134,7 +130,6 @@ export function scheduleBackgroundStep(
   const t = Math.max(0, time);
   const barPos = stepIndex % 8;
 
-  // 1. Warm rhythmic bass pulse on beats 0, 3, 4, 6
   if (barPos === 0 || barPos === 3 || barPos === 4 || barPos === 6) {
     const bassRoot = profile === 'arena' ? -24 : -19;
     const bassDeg = barPos === 4 ? 2 : barPos === 6 ? 1 : 0;
@@ -156,9 +151,8 @@ export function scheduleBackgroundStep(
     sub.stop(t + 0.36);
   }
 
-  // 2. Soft melodic arpeggio matched to the active scale
   const deg = BG_ARP_PATTERN[barPos];
-  const arpOffset = profile === 'bubble' ? 12 : profile === 'piano' ? 0 : 0;
+  const arpOffset = profile === 'bubble' ? 12 : 0;
   const arpFreq = getScaleFrequency(deg, scaleId, arpOffset);
 
   const arp = ctx.createOscillator();
@@ -183,7 +177,6 @@ export function scheduleBackgroundStep(
   arp.start(t);
   arp.stop(t + 0.26);
 
-  // 3. Subtle rhythmic lo-fi tick on off-beats for crisp pulse
   if (stepIndex % 2 === 1) {
     const noise = ctx.createBufferSource();
     noise.buffer = getNoiseBuffer(ctx);
@@ -220,8 +213,7 @@ export function scheduleBackgroundBed(
 }
 
 /**
- * Shared synthesizer voice builder used identically by both live AudioContext
- * and offline OfflineAudioContext rendering.
+ * Schedules a synthesized SFX voice and returns its approximate duration in seconds.
  */
 export function scheduleSynthVoice(
   ctx: BaseAudioContext,
@@ -230,16 +222,14 @@ export function scheduleSynthVoice(
   event: AudioTriggerPayload,
   scaleId = 'pentatonic',
   defaultProfile: SoundProfile = 'harmonic'
-): void {
+): number {
   const t = Math.max(0, time);
   const intensity = clamp(event.intensity ?? 0.78, 0.2, 1.0);
   const noteIdx = event.noteIndex ?? 0;
   const freq = getScaleFrequency(noteIdx, scaleId, event.detune ?? 0);
   const profile = event.profile ?? defaultProfile;
 
-  // Dispatch distinct synthesis voices per event type + game sound profile
   if (event.type === 'shatter' || (profile === 'glass' && event.type === 'ringBreak')) {
-    // Crisp crystal glass shatter: bright high-passed noise burst + metallic partials
     const noise = ctx.createBufferSource();
     noise.buffer = getNoiseBuffer(ctx);
     const bp = ctx.createBiquadFilter();
@@ -271,11 +261,10 @@ export function scheduleSynthVoice(
       shard.start(t);
       shard.stop(t + 0.3);
     }
-    return;
+    return 0.3;
   }
 
   if (event.type === 'snap' || (profile === 'asmr' && (event.type === 'bounce' || event.type === 'drop'))) {
-    // Tactile ASMR mechanical click / snap + crisp woody pop
     const noise = ctx.createBufferSource();
     noise.buffer = getNoiseBuffer(ctx);
     const bp = ctx.createBiquadFilter();
@@ -306,11 +295,10 @@ export function scheduleSynthVoice(
     connectWithPan(ctx, bGain, destination, event.pan);
     body.start(t);
     body.stop(t + 0.095);
-    return;
+    return 0.1;
   }
 
   if (event.type === 'piano' || (profile === 'piano' && (event.type === 'bounce' || event.type === 'bumper'))) {
-    // Lush harmonic piano note with bright attack & warm sustain
     const osc1 = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
     const osc3 = ctx.createOscillator();
@@ -352,11 +340,10 @@ export function scheduleSynthVoice(
     osc2.stop(t + 0.5);
     osc3.start(t);
     osc3.stop(t + 0.5);
-    return;
+    return 0.5;
   }
 
   if (event.type === 'double') {
-    // Exciting upward octave-stack doubler chime
     for (const [idx, mult] of [1, 1.5, 2].entries()) {
       const st = t + idx * 0.032;
       const osc = ctx.createOscillator();
@@ -371,11 +358,10 @@ export function scheduleSynthVoice(
       osc.start(st);
       osc.stop(st + 0.27);
     }
-    return;
+    return 0.33;
   }
 
   if (event.type === 'spiral' || (profile === 'spiral' && event.type === 'bounce')) {
-    // Sweeping resonant crystal pluck
     const osc = ctx.createOscillator();
     const chime = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -403,13 +389,12 @@ export function scheduleSynthVoice(
     osc.stop(t + 0.28);
     chime.start(t);
     chime.stop(t + 0.28);
-    return;
+    return 0.28;
   }
 
   switch (event.type) {
     case 'bounce':
     case 'bumper': {
-      // Crisp marimba / kalimba pluck + harmonic overtone
       const osc = ctx.createOscillator();
       const overtone = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -438,12 +423,11 @@ export function scheduleSynthVoice(
       osc.stop(t + 0.26);
       overtone.start(t);
       overtone.stop(t + 0.11);
-      break;
+      return 0.26;
     }
 
     case 'ringBreak':
     case 'escape': {
-      // Punchy sub-pop + shimmering dual-chime
       const sub = ctx.createOscillator();
       const subGain = ctx.createGain();
       sub.type = 'sine';
@@ -469,12 +453,11 @@ export function scheduleSynthVoice(
         chime.start(t);
         chime.stop(t + 0.48);
       }
-      break;
+      return 0.48;
     }
 
     case 'merge':
     case 'combo': {
-      // Warm upward pitch-glide bubble pop + crystal bell
       const pop = ctx.createOscillator();
       const pGain = ctx.createGain();
       pop.type = 'sine';
@@ -502,12 +485,12 @@ export function scheduleSynthVoice(
         connectWithPan(ctx, sGain, destination, event.pan);
         sparkle.start(t + 0.025);
         sparkle.stop(t + 0.4);
+        return 0.4;
       }
-      break;
+      return 0.3;
     }
 
     case 'clash': {
-      // Punchy arena sub-bass thud + laser/metallic transient
       const thud = ctx.createOscillator();
       const tGain = ctx.createGain();
       thud.type = 'triangle';
@@ -534,11 +517,10 @@ export function scheduleSynthVoice(
       connectWithPan(ctx, zGain, destination, event.pan);
       zap.start(t);
       zap.stop(t + 0.07);
-      break;
+      return 0.16;
     }
 
     case 'eliminate': {
-      // Dramatic arena power-down + explosion thump
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sawtooth';
@@ -558,11 +540,10 @@ export function scheduleSynthVoice(
       connectWithPan(ctx, gain, destination, event.pan);
       osc.start(t);
       osc.stop(t + 0.38);
-      break;
+      return 0.38;
     }
 
     case 'drop': {
-      // Soft wooden tap
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -574,12 +555,11 @@ export function scheduleSynthVoice(
       connectWithPan(ctx, gain, destination, event.pan);
       osc.start(t);
       osc.stop(t + 0.08);
-      break;
+      return 0.08;
     }
 
     case 'finish':
     case 'win': {
-      // Triumphant major triad arpeggio
       const intervals = [0, 4, 7, 12];
       intervals.forEach((semi, idx) => {
         const start = t + idx * 0.065;
@@ -595,7 +575,7 @@ export function scheduleSynthVoice(
         osc.start(start);
         osc.stop(start + 0.6);
       });
-      break;
+      return 0.8;
     }
   }
 }
@@ -606,17 +586,20 @@ export interface AudioEventRecord {
 }
 
 /**
- * Real-time Web Audio synthesizer for interactive studio preview.
- * Runs at 100% default volume with an always-on procedural background music layer.
+ * Real-time Web Audio synthesizer with voice-count throttling (max 10 voices, 25ms spacing),
+ * 100% default master volume, continuous background beat, and atomic stopAll() reset.
  */
 export class LiveAudioEngine {
   private ctx: AudioContext | null = null;
   private masterBus: AudioNode | null = null;
+  private sessionGain: GainNode | null = null;
+
   private muted = false;
   private playing = true;
   private scaleId = 'pentatonic';
   private profile: SoundProfile = 'harmonic';
   private lastTriggerByType = new Map<string, number>();
+  private activeVoiceEnds: number[] = [];
 
   private bgTimerId: number | null = null;
   private nextBgTime = 0;
@@ -630,7 +613,9 @@ export class LiveAudioEngine {
     this.muted = muted;
     if (muted) {
       this.stopBackgroundScheduler();
+      this.cutSessionGain();
     } else if (this.playing && this.ctx?.state === 'running') {
+      this.ensureSessionGain();
       this.startBackgroundScheduler();
     }
   }
@@ -639,7 +624,9 @@ export class LiveAudioEngine {
     this.playing = playing;
     if (!playing) {
       this.stopBackgroundScheduler();
+      this.cutSessionGain();
     } else if (!this.muted && this.ctx?.state === 'running') {
+      this.ensureSessionGain();
       this.startBackgroundScheduler();
     }
   }
@@ -652,11 +639,50 @@ export class LiveAudioEngine {
     this.profile = profile;
   }
 
-  resetBackground(): void {
+  /**
+   * Immediately halts all background timers and disconnects active voices so switching games
+   * never produces overlapping audio loops or lingering notes.
+   */
+  stopAll(): void {
+    this.stopBackgroundScheduler();
+    this.lastTriggerByType.clear();
+    this.activeVoiceEnds.length = 0;
     this.bgStep = 0;
+    this.cutSessionGain();
     if (this.ctx) {
       this.nextBgTime = this.ctx.currentTime + 0.04;
+      if (!this.muted && this.playing && this.ctx.state === 'running') {
+        this.ensureSessionGain();
+        this.startBackgroundScheduler();
+      }
     }
+  }
+
+  resetBackground(): void {
+    this.stopAll();
+  }
+
+  private cutSessionGain(): void {
+    if (this.sessionGain && this.ctx) {
+      try {
+        this.sessionGain.gain.setValueAtTime(0, this.ctx.currentTime);
+        this.sessionGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.sessionGain = null;
+    }
+  }
+
+  private ensureSessionGain(): AudioNode | null {
+    if (!this.ctx || !this.masterBus) return null;
+    if (!this.sessionGain) {
+      const g = this.ctx.createGain();
+      g.gain.value = 1.0;
+      g.connect(this.masterBus);
+      this.sessionGain = g;
+    }
+    return this.sessionGain;
   }
 
   async resume(): Promise<void> {
@@ -673,23 +699,26 @@ export class LiveAudioEngine {
       await this.ctx.resume();
     }
     if (!this.muted && this.playing && this.ctx.state === 'running') {
+      this.ensureSessionGain();
       this.startBackgroundScheduler();
     }
   }
 
   private startBackgroundScheduler(): void {
     if (this.bgTimerId !== null || !this.ctx || !this.masterBus) return;
+    const dest = this.ensureSessionGain();
+    if (!dest) return;
     this.nextBgTime = Math.max(this.nextBgTime, this.ctx.currentTime + 0.03);
 
     const scheduleAhead = () => {
-      if (!this.ctx || !this.masterBus || this.muted || !this.playing) return;
+      if (!this.ctx || !this.sessionGain || this.muted || !this.playing) return;
       if (this.ctx.state !== 'running') return;
 
       const horizon = this.ctx.currentTime + 0.25;
       while (this.nextBgTime < horizon) {
         scheduleBackgroundStep(
           this.ctx,
-          this.masterBus,
+          this.sessionGain,
           this.nextBgTime,
           this.bgStep,
           this.scaleId,
@@ -712,19 +741,34 @@ export class LiveAudioEngine {
   }
 
   trigger(event: AudioTriggerPayload): void {
-    if (this.muted || !this.ctx || !this.masterBus) return;
+    if (this.muted || !this.playing || !this.ctx || !this.masterBus) return;
     if (this.ctx.state !== 'running') return;
+
+    const dest = this.ensureSessionGain();
+    if (!dest) return;
 
     const now = this.ctx.currentTime;
     const prev = this.lastTriggerByType.get(event.type) ?? -1;
-    if (prev >= 0 && now - prev < 0.014) return;
-    this.lastTriggerByType.set(event.type, now);
+    // Enforce 25ms spacing per event type
+    if (prev >= 0 && now - prev < MIN_LIVE_TRIGGER_SPACING) return;
 
-    scheduleSynthVoice(this.ctx, this.masterBus, now + 0.004, event, this.scaleId, this.profile);
+    // Prune expired voices & enforce max 10 simultaneous live voices
+    for (let i = this.activeVoiceEnds.length - 1; i >= 0; i--) {
+      if (this.activeVoiceEnds[i] <= now) {
+        const last = this.activeVoiceEnds.length - 1;
+        if (i !== last) this.activeVoiceEnds[i] = this.activeVoiceEnds[last];
+        this.activeVoiceEnds.pop();
+      }
+    }
+    if (this.activeVoiceEnds.length >= MAX_LIVE_VOICES) return;
+
+    this.lastTriggerByType.set(event.type, now);
+    const dur = scheduleSynthVoice(this.ctx, dest, now + 0.004, event, this.scaleId, this.profile);
+    this.activeVoiceEnds.push(now + dur);
   }
 
   dispose(): void {
-    this.stopBackgroundScheduler();
+    this.stopAll();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
@@ -733,10 +777,6 @@ export class LiveAudioEngine {
   }
 }
 
-/**
- * Renders the continuous background music layer AND all recorded simulation collision events
- * into a frame-accurate, 100%-volume stereo AudioBuffer via OfflineAudioContext.
- */
 export async function renderOfflineAudio(
   events: readonly AudioEventRecord[],
   durationSec: number,
@@ -753,10 +793,8 @@ export async function renderOfflineAudio(
   const offlineCtx = new OfflineCtx(2, frameCount, sampleRate);
   const masterBus = createMasterBus(offlineCtx, 1.0);
 
-  // 1. Always-on continuous musical rhythm/arpeggio bed
   scheduleBackgroundBed(offlineCtx, masterBus, durationSec, scaleId, profile);
 
-  // 2. Frame-accurate collision & milestone SFX
   const lastByType = new Map<string, number>();
   for (const record of events) {
     if (record.time < 0 || record.time >= durationSec) continue;

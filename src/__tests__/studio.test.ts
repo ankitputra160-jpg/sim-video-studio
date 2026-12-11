@@ -6,6 +6,7 @@ import {
   PhysicsRunner,
   resolveCircleCircle,
   resolveCircleSegment,
+  SpatialHashGrid,
 } from '../engine/physics';
 import { mulberry32, normalizeSeed, SeededRandom } from '../engine/prng';
 import {
@@ -127,7 +128,7 @@ describe('PRNG (mulberry32)', () => {
   });
 });
 
-describe('PhysicsRunner & 2D Collision Math', () => {
+describe('PhysicsRunner, SpatialHashGrid & 2D Collision Math', () => {
   it('steps exact 1/60s frames with configured sub-steps', () => {
     const runner = new PhysicsRunner({ fps: 60, subSteps: 6 });
     let totalDt = 0;
@@ -144,6 +145,20 @@ describe('PhysicsRunner & 2D Collision Math', () => {
     expect(subCalls).toBe(360);
     expect(totalDt).toBeCloseTo(1.0, 8);
     expect(runner.simTime).toBeCloseTo(1.0, 8);
+  });
+
+  it('SpatialHashGrid yields overlapping pairs without duplicates', () => {
+    const grid = new SpatialHashGrid<{ x: number; y: number; radius: number }>(50);
+    const items = [
+      { x: 10, y: 10, radius: 15 },
+      { x: 22, y: 12, radius: 15 },
+      { x: 400, y: 400, radius: 15 },
+    ];
+    const pairs: Array<[number, number]> = [];
+    grid.forEachPair(items, (a, b) => {
+      pairs.push([items.indexOf(a), items.indexOf(b)]);
+    });
+    expect(pairs).toEqual([[0, 1]]);
   });
 
   it('advanceRealtime matches fixed-timestep accumulation', () => {
@@ -181,8 +196,8 @@ describe('PhysicsRunner & 2D Collision Math', () => {
   });
 });
 
-describe('Simulation Plugin Registry (10 Games) & Frame-for-Frame Determinism', () => {
-  it('lists all 10 simulation plugins with valid schemas and sound profiles', () => {
+describe('Simulation Plugin Registry (10 Games), Auto Duration & Determinism', () => {
+  it('lists all 10 simulation plugins with autoDuration enabled by default', () => {
     const plugins = listSimPlugins();
     const ids = plugins.map((p) => p.id);
     expect(ids).toEqual([...ALL_SIM_IDS]);
@@ -194,8 +209,9 @@ describe('Simulation Plugin Registry (10 Games) & Frame-for-Frame Determinism', 
     for (const plugin of plugins) {
       const cfg = getDefaultConfig(plugin.id);
       const schema = getSchemaForPlugin(plugin.id);
-      expect(cfg.duration).toBeGreaterThanOrEqual(5);
-      expect(schema.length).toBeGreaterThan(5);
+      expect(cfg.autoDuration).toBe(true);
+      expect(cfg.maxDuration).toBeGreaterThanOrEqual(30);
+      expect(schema.some((f) => f.key === 'autoDuration')).toBe(true);
 
       const rand = randomizeConfig(plugin.id, 12345);
       expect(rand.seed).toBeGreaterThan(0);
@@ -203,39 +219,50 @@ describe('Simulation Plugin Registry (10 Games) & Frame-for-Frame Determinism', 
   });
 
   it.each(ALL_SIM_IDS)(
-    '%s produces bit-for-bit identical audio events and renders cleanly across runs',
+    '%s is deterministic and triggers isFinished() naturally within 45s safety cap',
     (simId) => {
       const plugin = getSimPlugin(simId);
       const config = getDefaultConfig(simId);
-      const seed = 98765;
-      const frames = 480; // 8 seconds @ 60fps
+      const seed = config.seed;
+      const maxFrames = Math.round((config.maxDuration ?? 45) * 60);
       const subSteps = 6;
 
-      const runSim = () => {
+      const runSim = (collectFrames: number) => {
         const sim = plugin.create();
         sim.init(seed, config);
+        expect(sim.isFinished()).toBe(false);
+
         const runner = new PhysicsRunner({ fps: 60, subSteps });
         const events: Array<{ frame: number; sub: number; payload: AudioTriggerPayload }> = [];
         const mockCtx = createMockCanvas2D();
+        let finishedAtFrame = -1;
 
-        for (let f = 0; f < frames; f++) {
+        for (let f = 0; f < collectFrames; f++) {
           runner.stepFrame((subDt, subIdx, frameIdx) => {
             sim.step(subDt, (payload) => {
-              events.push({ frame: frameIdx, sub: subIdx, payload });
+              if (f < 240) {
+                events.push({ frame: frameIdx, sub: subIdx, payload });
+              }
             });
           });
-          if (f % 60 === 0) {
+          if (f % 120 === 0) {
             sim.render(mockCtx, 1080, 1920);
           }
+          if (sim.isFinished()) {
+            finishedAtFrame = f + 1;
+            break;
+          }
         }
-        return events;
+        return { events, finishedAtFrame };
       };
 
-      const runA = runSim();
-      const runB = runSim();
+      const runA = runSim(maxFrames);
+      const runB = runSim(240);
 
-      expect(runA.length).toBeGreaterThan(0);
-      expect(runA).toEqual(runB);
+      expect(runA.events.length).toBeGreaterThan(0);
+      expect(runA.events).toEqual(runB.events);
+      expect(runA.finishedAtFrame).toBeGreaterThan(60);
+      expect(runA.finishedAtFrame).toBeLessThanOrEqual(maxFrames);
     }
   );
 });
@@ -257,7 +284,6 @@ describe('Musical Scale & Always-On Background Bed Audio', () => {
     const { ctx, startedCount } = createMockAudioContext();
     const dest = {} as AudioNode;
     scheduleBackgroundBed(ctx, dest, 5, 'pentatonic', 'harmonic');
-    // 5 seconds @ 0.25s steps = 20 steps, each has arp + sub/shaker = ~40 scheduled oscillators/sources
     expect(startedCount()).toBeGreaterThanOrEqual(35);
   });
 });

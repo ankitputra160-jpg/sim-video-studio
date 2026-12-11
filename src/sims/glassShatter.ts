@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -53,6 +54,7 @@ interface HeavyOrb {
 const CHAMBER_LEFT = 110;
 const CHAMBER_RIGHT = 970;
 const CHAMBER_BOTTOM = 1520;
+const MAX_SHARDS = 140;
 
 export class GlassShatterSim implements Simulation {
   public readonly id = 'glassShatter';
@@ -67,9 +69,9 @@ export class GlassShatterSim implements Simulation {
   private labels: FloatingLabel[] = [];
 
   private shatteredCount = 0;
-  private combo = 0;
   private pulse = 0;
   private won = false;
+  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
@@ -81,9 +83,9 @@ export class GlassShatterSim implements Simulation {
     this.particles = [];
     this.labels = [];
     this.shatteredCount = 0;
-    this.combo = 0;
     this.pulse = 0;
     this.won = false;
+    this.outroTimer = 0;
 
     const layerCount = clamp(Math.round(Number(config.layerCount ?? 14)), 6, 22);
     const paneHp = clamp(Math.round(Number(config.paneStrength ?? 2)), 1, 3);
@@ -92,7 +94,7 @@ export class GlassShatterSim implements Simulation {
     const stepY = layerCount > 1 ? (bottomY - topY) / (layerCount - 1) : 0;
 
     for (let i = 0; i < layerCount; i++) {
-      const gapInset = this.rng.range(0, 36);
+      const gapInset = this.rng.range(0, 32);
       this.panes.push({
         index: i,
         x: CHAMBER_LEFT + 18 + gapInset,
@@ -114,8 +116,8 @@ export class GlassShatterSim implements Simulation {
       this.orbs.push({
         x: 540 + frac * 260 + this.rng.range(-25, 25),
         y: 360 + (i % 2) * 32,
-        vx: this.rng.range(-220, 220),
-        vy: 140,
+        vx: this.rng.range(-240, 240),
+        vy: 160,
         radius: orbRadius,
         color: this.palette.colors[i % this.palette.colors.length],
         trail: [],
@@ -123,30 +125,32 @@ export class GlassShatterSim implements Simulation {
     }
   }
 
+  isFinished(): boolean {
+    return this.won && this.outroTimer >= 1.2;
+  }
+
   private shatterPane(pane: GlassPane, hitX: number, audioTrigger: AudioTriggerFn): void {
     pane.shattered = true;
     this.shatteredCount++;
-    this.combo++;
     this.pulse = 0.9;
 
-    const shardCount = clamp(Math.round(Number(this.config.shardCount ?? 14)), 6, 26);
+    const shardCount = clamp(Math.round(Number(this.config.shardCount ?? 12)), 6, 20);
     for (let s = 0; s < shardCount; s++) {
       const sx = pane.x + ((s + 0.5) / shardCount) * pane.w;
       const distFactor = 1 - clamp(Math.abs(sx - hitX) / pane.w, 0, 1);
-      this.shards.push({
-        x: sx,
-        y: pane.y + pane.h * 0.5,
-        vx: (sx - hitX) * 1.4 + this.rng.range(-220, 220),
-        vy: this.rng.range(-240, 140) - distFactor * 140,
-        size: this.rng.range(10, 24),
-        angle: this.rng.range(0, Math.PI * 2),
-        angVel: this.rng.range(-12, 12),
-        color: pane.color,
-        alpha: 1,
-      });
-    }
-    if (this.shards.length > 260) {
-      this.shards.splice(0, this.shards.length - 260);
+      if (this.shards.length < MAX_SHARDS) {
+        this.shards.push({
+          x: sx,
+          y: pane.y + pane.h * 0.5,
+          vx: (sx - hitX) * 1.4 + this.rng.range(-220, 220),
+          vy: this.rng.range(-240, 140) - distFactor * 140,
+          size: this.rng.range(10, 24),
+          angle: this.rng.range(0, Math.PI * 2),
+          angVel: this.rng.range(-12, 12),
+          color: pane.color,
+          alpha: 1,
+        });
+      }
     }
 
     spawnParticles(
@@ -154,7 +158,7 @@ export class GlassShatterSim implements Simulation {
       hitX,
       pane.y + pane.h * 0.5,
       '#ffffff',
-      14,
+      10,
       () => this.rng.next(),
       140,
       460,
@@ -188,6 +192,9 @@ export class GlassShatterSim implements Simulation {
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
+    if (this.won) {
+      this.outroTimer += dt;
+    }
     const speedMult = clamp(this.config.speed, 0.35, 2.5);
     const gravity = Math.max(350, this.config.gravity * 1120 * speedMult);
     const restitution = clamp(this.config.bounce, 0.5, 1.12);
@@ -221,8 +228,8 @@ export class GlassShatterSim implements Simulation {
       if (orb.y + orb.radius > CHAMBER_BOTTOM) {
         orb.y = CHAMBER_BOTTOM - orb.radius;
         if (orb.vy > 0) {
-          orb.vy = -Math.max(580, Math.abs(orb.vy) * restitution);
-          orb.vx += this.rng.range(-120, 120);
+          orb.vy = -Math.max(660, Math.abs(orb.vy) * restitution);
+          orb.vx += this.rng.range(-135, 135);
           audioTrigger({
             type: 'bounce',
             profile: 'glass',
@@ -236,7 +243,6 @@ export class GlassShatterSim implements Simulation {
         if (orb.vy < 0) orb.vy = -orb.vy * 0.85;
       }
 
-      // Pane collision
       for (const pane of this.panes) {
         if (pane.shattered) continue;
         const closestX = clamp(orb.x, pane.x, pane.x + pane.w);
@@ -250,17 +256,15 @@ export class GlassShatterSim implements Simulation {
 
           if (pane.hp <= 0) {
             this.shatterPane(pane, orb.x, audioTrigger);
-            // Breakthrough slows orb slightly or bounces if falling slow
             if (speedImpact < 480) {
-              orb.vy = -Math.max(420, Math.abs(orb.vy) * 0.9);
+              orb.vy = -Math.max(460, Math.abs(orb.vy) * 0.9);
             } else {
-              orb.vy *= 0.82;
+              orb.vy *= 0.84;
             }
           } else {
-            // Crack & bounce
             if (Math.abs(dy) >= Math.abs(dx)) {
               orb.y = orb.y < pane.y + pane.h * 0.5 ? pane.y - orb.radius : pane.y + pane.h + orb.radius;
-              orb.vy = -orb.vy * restitution;
+              orb.vy = -orb.vy * Math.max(0.9, restitution);
             } else {
               orb.x = orb.x < pane.x + pane.w * 0.5 ? pane.x - orb.radius : pane.x + pane.w + orb.radius;
               orb.vx = -orb.vx * restitution;
@@ -270,7 +274,7 @@ export class GlassShatterSim implements Simulation {
               closestX,
               closestY,
               pane.color,
-              6,
+              5,
               () => this.rng.next(),
               90,
               260,
@@ -297,20 +301,25 @@ export class GlassShatterSim implements Simulation {
       }
     }
 
-    // Step shards
-    for (let i = this.shards.length - 1; i >= 0; i--) {
+    let i = this.shards.length - 1;
+    while (i >= 0) {
       const sh = this.shards[i];
       sh.vy += gravity * 0.75 * dt;
       sh.x += sh.vx * dt;
       sh.y += sh.vy * dt;
       sh.angle += sh.angVel * dt;
-      sh.alpha -= dt * 0.65;
+      sh.alpha -= dt * 0.7;
       if (sh.x < CHAMBER_LEFT || sh.x > CHAMBER_RIGHT) sh.vx = -sh.vx * 0.6;
       if (sh.y > CHAMBER_BOTTOM) {
         sh.y = CHAMBER_BOTTOM;
         sh.vy = -sh.vy * 0.35;
       }
-      if (sh.alpha <= 0) this.shards.splice(i, 1);
+      if (sh.alpha <= 0) {
+        const last = this.shards.length - 1;
+        if (i !== last) this.shards[i] = this.shards[last];
+        this.shards.pop();
+      }
+      i--;
     }
 
     stepParticles(this.particles, dt, gravity * 0.4);
@@ -325,7 +334,6 @@ export class GlassShatterSim implements Simulation {
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
 
-    // Chamber walls
     ctx.save();
     ctx.strokeStyle = this.palette.border;
     ctx.lineWidth = 8;
@@ -337,7 +345,6 @@ export class GlassShatterSim implements Simulation {
     ctx.stroke();
     ctx.restore();
 
-    // Panes
     for (const p of this.panes) {
       if (p.shattered) continue;
       ctx.save();
@@ -348,7 +355,6 @@ export class GlassShatterSim implements Simulation {
       ctx.strokeStyle = p.color;
       ctx.stroke();
 
-      // Crack lines if damaged
       if (p.hp < p.maxHp) {
         ctx.strokeStyle = 'rgba(255,255,255,0.85)';
         ctx.lineWidth = 2.5;
@@ -362,7 +368,6 @@ export class GlassShatterSim implements Simulation {
       ctx.restore();
     }
 
-    // Falling glass shards
     for (const sh of this.shards) {
       ctx.save();
       ctx.globalAlpha = clamp(sh.alpha, 0, 1);
@@ -381,30 +386,24 @@ export class GlassShatterSim implements Simulation {
       ctx.restore();
     }
 
-    // Orbs
     for (const orb of this.orbs) {
       if (orb.trail.length > 1) {
+        ctx.save();
+        ctx.strokeStyle = orb.color;
+        ctx.lineCap = 'round';
         for (let i = 1; i < orb.trail.length; i++) {
           const t = i / orb.trail.length;
-          ctx.save();
           ctx.globalAlpha = t * 0.42;
-          ctx.strokeStyle = orb.color;
           ctx.lineWidth = orb.radius * 1.4 * t;
-          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(orb.trail[i - 1].x, orb.trail[i - 1].y);
           ctx.lineTo(orb.trail[i].x, orb.trail[i].y);
           ctx.stroke();
-          ctx.restore();
         }
+        ctx.restore();
       }
+      drawGlowCircle(ctx, orb.x, orb.y, orb.radius, orb.color, 1.5, 0.25);
       ctx.save();
-      ctx.shadowColor = orb.color;
-      ctx.shadowBlur = 24;
-      ctx.fillStyle = orb.color;
-      ctx.beginPath();
-      ctx.arc(orb.x, orb.y, orb.radius, 0, Math.PI * 2);
-      ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,0.72)';
       ctx.beginPath();
       ctx.arc(orb.x - orb.radius * 0.3, orb.y - orb.radius * 0.3, orb.radius * 0.3, 0, Math.PI * 2);

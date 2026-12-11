@@ -1,7 +1,6 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import type { SimConfig, Simulation, SoundProfile } from '../sims/types';
 import {
-  createMasterBus,
   renderOfflineAudio,
   scheduleBackgroundBed,
   scheduleSynthVoice,
@@ -23,6 +22,7 @@ export interface ExportProgress {
   totalFrames: number;
   etaSeconds: number | null;
   method: 'webcodecs' | 'mediarecorder';
+  autoDuration?: boolean;
 }
 
 export interface ExportResult {
@@ -57,12 +57,12 @@ export interface ExportOptions {
 }
 
 const H264_CODEC_CANDIDATES = [
-  'avc1.640032', // High Profile Level 5.0
-  'avc1.4d0032', // Main Profile Level 5.0
-  'avc1.420032', // Baseline Profile Level 5.0
-  'avc1.64002a', // High Profile Level 4.2
-  'avc1.4d002a', // Main Profile Level 4.2
-  'avc1.42002a', // Baseline Profile Level 4.2
+  'avc1.640032',
+  'avc1.4d0032',
+  'avc1.420032',
+  'avc1.64002a',
+  'avc1.4d002a',
+  'avc1.42002a',
 ];
 
 async function findSupportedVideoCodec(): Promise<string | null> {
@@ -196,11 +196,13 @@ async function encodeWithWebCodecs(
 ): Promise<ExportResult> {
   const { createSimulation, seed, config, onProgress, signal } = options;
   const subSteps = options.subSteps ?? DEFAULT_SUBSTEPS;
-  const durationSec = Math.max(1, config.duration);
-  const totalFrames = Math.max(1, Math.round(durationSec * VIDEO_FPS));
+  const autoDuration = config.autoDuration !== false;
+  const maxDurationSec = Math.max(5, autoDuration ? config.maxDuration ?? 45 : config.duration);
+  const maxFrames = Math.max(60, Math.round(maxDurationSec * VIDEO_FPS));
   const soundProfile: SoundProfile = options.soundProfile ?? config.soundProfile ?? 'harmonic';
   const audioSupport = await findSupportedAudioCodec();
 
+  // Always export at full crisp 1080x1920
   const canvas = document.createElement('canvas');
   canvas.width = VIDEO_WIDTH;
   canvas.height = VIDEO_HEIGHT;
@@ -268,18 +270,18 @@ async function encodeWithWebCodecs(
   const runner = new PhysicsRunner({ fps: VIDEO_FPS, subSteps });
   const audioEvents: AudioEventRecord[] = [];
   let thumbnailDataUrl: string | undefined;
-  const thumbTargetFrame = Math.min(totalFrames - 1, Math.floor(totalFrames * 0.35));
+  const thumbCaptureFrame = Math.min(maxFrames - 1, 150);
 
   const startMs = performance.now();
   const frameDurationUs = Math.round(1_000_000 / VIDEO_FPS);
   let audioRms = 0;
+  let encodedFrames = 0;
 
   try {
-    for (let f = 0; f < totalFrames; f++) {
+    for (let f = 0; f < maxFrames; f++) {
       throwIfAborted(signal);
       if (encoderError) throw encoderError;
 
-      // Deterministic fixed-timestep physics with sub-stepping
       runner.stepFrame((subDt, subIdx, frameIdx) => {
         const subTime = (frameIdx + subIdx / subSteps) / VIDEO_FPS;
         sim.step(subDt, (event) => {
@@ -287,9 +289,12 @@ async function encodeWithWebCodecs(
         });
       });
 
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
       sim.render(ctx, VIDEO_WIDTH, VIDEO_HEIGHT);
 
-      if (f === thumbTargetFrame) {
+      if (f === thumbCaptureFrame || (f > 10 && !thumbnailDataUrl)) {
         thumbnailDataUrl = captureThumbnail(canvas);
       }
 
@@ -304,6 +309,7 @@ async function encodeWithWebCodecs(
       } finally {
         frame.close();
       }
+      encodedFrames++;
 
       while (videoEncoder.encodeQueueSize >= 6) {
         throwIfAborted(signal);
@@ -311,40 +317,49 @@ async function encodeWithWebCodecs(
         await yieldToMainThread();
       }
 
-      if (f % 4 === 0 || f === totalFrames - 1) {
+      const finished = autoDuration && f >= 60 && sim.isFinished();
+
+      if (f % 4 === 0 || finished || f === maxFrames - 1) {
         const elapsedSec = (performance.now() - startMs) / 1000;
-        const doneRatio = (f + 1) / totalFrames;
-        const eta = doneRatio > 0.03 ? (elapsedSec / doneRatio) * (1 - doneRatio) : null;
+        const doneRatio = (f + 1) / maxFrames;
+        const eta = !autoDuration && doneRatio > 0.03 ? (elapsedSec / doneRatio) * (1 - doneRatio) : null;
         onProgress?.({
           phase: 'rendering-video',
           progress: doneRatio * 0.82,
           currentFrame: f + 1,
-          totalFrames,
+          totalFrames: maxFrames,
           etaSeconds: eta,
           method: 'webcodecs',
+          autoDuration,
         });
         await yieldToMainThread();
       }
+
+      if (finished) {
+        break;
+      }
     }
 
+    const actualDurationSec = Math.max(1 / VIDEO_FPS, encodedFrames / VIDEO_FPS);
     await videoEncoder.flush();
     if (encoderError) throw encoderError;
 
-    // Render and encode frame-accurate offline audio (continuous music bed + all collision SFX)
+    // Render and encode frame-accurate offline audio for exact final duration
     if (audioEncoder && audioSupport) {
       throwIfAborted(signal);
       onProgress?.({
         phase: 'rendering-audio',
         progress: 0.86,
-        currentFrame: totalFrames,
-        totalFrames,
+        currentFrame: encodedFrames,
+        totalFrames: encodedFrames,
         etaSeconds: 1,
         method: 'webcodecs',
+        autoDuration,
       });
 
       const audioBuffer = await renderOfflineAudio(
         audioEvents,
-        durationSec,
+        actualDurationSec,
         audioSupport.sampleRate,
         config.scale ?? 'pentatonic',
         soundProfile
@@ -403,10 +418,11 @@ async function encodeWithWebCodecs(
     onProgress?.({
       phase: 'muxing',
       progress: 0.96,
-      currentFrame: totalFrames,
-      totalFrames,
+      currentFrame: encodedFrames,
+      totalFrames: encodedFrames,
       etaSeconds: 0,
       method: 'webcodecs',
+      autoDuration,
     });
 
     muxer.finalize();
@@ -415,10 +431,11 @@ async function encodeWithWebCodecs(
     onProgress?.({
       phase: 'done',
       progress: 1,
-      currentFrame: totalFrames,
-      totalFrames,
+      currentFrame: encodedFrames,
+      totalFrames: encodedFrames,
       etaSeconds: 0,
       method: 'webcodecs',
+      autoDuration,
     });
 
     return {
@@ -426,8 +443,8 @@ async function encodeWithWebCodecs(
       mimeType: 'video/mp4',
       extension: 'mp4',
       method: 'webcodecs',
-      durationSec,
-      totalFrames,
+      durationSec: actualDurationSec,
+      totalFrames: encodedFrames,
       audioCodec: audioSupport?.muxerCodec ?? null,
       audioRms,
       thumbnailDataUrl,
@@ -436,12 +453,12 @@ async function encodeWithWebCodecs(
     try {
       if (videoEncoder.state !== 'closed') videoEncoder.close();
     } catch {
-      // ignore cleanup error
+      // ignore
     }
     try {
       if (audioEncoder && audioEncoder.state !== 'closed') audioEncoder.close();
     } catch {
-      // ignore cleanup error
+      // ignore
     }
   }
 }
@@ -449,8 +466,9 @@ async function encodeWithWebCodecs(
 async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportResult> {
   const { createSimulation, seed, config, onProgress, signal } = options;
   const subSteps = options.subSteps ?? DEFAULT_SUBSTEPS;
-  const durationSec = Math.max(1, config.duration);
-  const totalFrames = Math.max(1, Math.round(durationSec * VIDEO_FPS));
+  const autoDuration = config.autoDuration !== false;
+  const maxDurationSec = Math.max(5, autoDuration ? config.maxDuration ?? 45 : config.duration);
+  const maxFrames = Math.max(60, Math.round(maxDurationSec * VIDEO_FPS));
   const soundProfile: SoundProfile = options.soundProfile ?? config.soundProfile ?? 'harmonic';
 
   const canvas = document.createElement('canvas');
@@ -485,11 +503,6 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
       await audioCtx.resume();
     }
     const dest = audioCtx.createMediaStreamDestination();
-    const compressor = createMasterBus(audioCtx, 1.0);
-    const silentDestGain = audioCtx.createGain();
-    silentDestGain.gain.value = 1;
-    // Route audio solely to MediaStreamDestination during export
-    // Master bus ends at audioCtx.destination, so create a fresh isolated chain to dest
     const bgDest = audioCtx.createDynamicsCompressor();
     bgDest.threshold.value = -11;
     bgDest.knee.value = 8;
@@ -497,15 +510,13 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
     const makeup = audioCtx.createGain();
     makeup.gain.value = 1.65;
     makeup.connect(bgDest);
-    bgDest.connect(silentDestGain);
-    silentDestGain.connect(dest);
-    void compressor;
+    bgDest.connect(dest);
 
     masterBus = makeup;
     scheduleBackgroundBed(
       audioCtx,
       masterBus,
-      durationSec,
+      maxDurationSec,
       config.scale ?? 'pentatonic',
       soundProfile
     );
@@ -533,14 +544,14 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
   sim.init(seed, config);
   const runner = new PhysicsRunner({ fps: VIDEO_FPS, subSteps });
   let thumbnailDataUrl: string | undefined;
-  const thumbTargetFrame = Math.min(totalFrames - 1, Math.floor(totalFrames * 0.35));
+  let encodedFrames = 0;
 
   recorder.start(250);
   const frameIntervalMs = 1000 / VIDEO_FPS;
   const startWallMs = performance.now();
 
   try {
-    for (let f = 0; f < totalFrames; f++) {
+    for (let f = 0; f < maxFrames; f++) {
       throwIfAborted(signal);
 
       runner.stepFrame((subDt) => {
@@ -558,23 +569,33 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
         });
       });
 
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
       sim.render(ctx, VIDEO_WIDTH, VIDEO_HEIGHT);
-      if (f === thumbTargetFrame) {
+      encodedFrames++;
+
+      if (f === 120) {
         thumbnailDataUrl = captureThumbnail(canvas);
       }
 
-      if (f % 4 === 0 || f === totalFrames - 1) {
-        const done = (f + 1) / totalFrames;
-        const remaining = Math.max(0, (totalFrames - f - 1) / VIDEO_FPS);
+      const finished = autoDuration && f >= 60 && sim.isFinished();
+
+      if (f % 4 === 0 || finished || f === maxFrames - 1) {
+        const done = (f + 1) / maxFrames;
+        const remaining = autoDuration ? null : Math.max(0, (maxFrames - f - 1) / VIDEO_FPS);
         onProgress?.({
           phase: 'rendering-video',
           progress: done * 0.95,
           currentFrame: f + 1,
-          totalFrames,
+          totalFrames: maxFrames,
           etaSeconds: remaining,
           method: 'mediarecorder',
+          autoDuration,
         });
       }
+
+      if (finished) break;
 
       const targetTimeMs = startWallMs + (f + 1) * frameIntervalMs;
       const delayMs = targetTimeMs - performance.now();
@@ -588,14 +609,16 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
     recorder.stop();
     await stoppedPromise;
 
+    const actualDurationSec = Math.max(1 / VIDEO_FPS, encodedFrames / VIDEO_FPS);
     const blob = new Blob(chunks, { type: mimeType });
     onProgress?.({
       phase: 'done',
       progress: 1,
-      currentFrame: totalFrames,
-      totalFrames,
+      currentFrame: encodedFrames,
+      totalFrames: encodedFrames,
       etaSeconds: 0,
       method: 'mediarecorder',
+      autoDuration,
     });
 
     return {
@@ -603,8 +626,8 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
       mimeType,
       extension,
       method: 'mediarecorder',
-      durationSec,
-      totalFrames,
+      durationSec: actualDurationSec,
+      totalFrames: encodedFrames,
       thumbnailDataUrl,
     };
   } finally {
@@ -625,13 +648,19 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
 }
 
 export async function exportSimulationVideo(options: ExportOptions): Promise<ExportResult> {
+  const autoDuration = options.config.autoDuration !== false;
+  const maxFrames = Math.max(
+    60,
+    Math.round((autoDuration ? options.config.maxDuration ?? 45 : options.config.duration) * VIDEO_FPS)
+  );
   options.onProgress?.({
     phase: 'preparing',
     progress: 0,
     currentFrame: 0,
-    totalFrames: Math.max(1, Math.round(options.config.duration * VIDEO_FPS)),
+    totalFrames: maxFrames,
     etaSeconds: null,
     method: 'webcodecs',
+    autoDuration,
   });
 
   const caps = await detectExportCapabilities();

@@ -49,6 +49,8 @@ export interface SimConfig {
   palette: string;
   titleText: string;
   duration: number;
+  autoDuration: boolean;
+  maxDuration: number;
   seed: number;
   scale?: string;
   soundProfile?: SoundProfile;
@@ -60,6 +62,8 @@ export interface Simulation {
   init(seed: number, config: SimConfig): void;
   step(dt: number, audioTrigger: AudioTriggerFn): void;
   render(ctx: CanvasRenderingContext2D, width: number, height: number): void;
+  /** Returns true once the simulation reaches its natural finale + outro hold */
+  isFinished(): boolean;
 }
 
 export type ParamFieldType = 'range' | 'select' | 'boolean' | 'text';

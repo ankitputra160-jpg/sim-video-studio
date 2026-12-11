@@ -54,10 +54,13 @@ export class StudioApp {
   private runner = new PhysicsRunner({ fps: VIDEO_FPS, subSteps: DEFAULT_SUBSTEPS });
   private audio = new LiveAudioEngine();
 
+  private previewScale = 1;
   private playing = true;
   private exporting = false;
   private safeZoneVisible = false;
   private rafId: number | null = null;
+  private activeRafLoops = 0;
+  private simInitCount = 0;
   private lastTickMs = 0;
   private exportAbortController: AbortController | null = null;
   private lastResultUrl: string | null = null;
@@ -67,9 +70,46 @@ export class StudioApp {
   constructor(root: HTMLElement) {
     this.root = root;
     this.buildLayout();
-    this.initSimulation();
-    this.startRaf();
+    this.syncPreviewResolution(false);
+    this.restartCleanSimulation();
+    window.addEventListener('resize', () => this.syncPreviewResolution(true), { passive: true });
     void this.loadCapabilities();
+
+    // Expose lightweight read-only diagnostics for automated E2E checks
+    (window as unknown as Record<string, unknown>).__simStudioStats = () => ({
+      simId: this.simId,
+      rafId: this.rafId,
+      activeRafLoops: this.activeRafLoops,
+      simInitCount: this.simInitCount,
+      frameCount: this.runner.frameCount,
+      previewWidth: this.canvas.width,
+      previewHeight: this.canvas.height,
+      previewScale: this.previewScale,
+      autoDuration: this.config.autoDuration !== false,
+    });
+  }
+
+  private syncPreviewResolution(renderAfter = true): void {
+    const isMobileViewport = window.innerWidth < 880;
+    const nextScale = isMobileViewport ? 0.5 : 1.0;
+    const targetW = Math.round(VIDEO_WIDTH * nextScale);
+    const targetH = Math.round(VIDEO_HEIGHT * nextScale);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH || this.previewScale !== nextScale) {
+      this.previewScale = nextScale;
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+      if (renderAfter && this.simInitCount > 0) {
+        this.renderCurrentFrame();
+      }
+    }
+  }
+
+  private renderCurrentFrame(): void {
+    this.ctx.setTransform(this.previewScale, 0, 0, this.previewScale, 0, 0);
+    this.ctx.globalAlpha = 1;
+    this.ctx.globalCompositeOperation = 'source-over';
+    this.ctx.clearRect(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT);
+    this.sim.render(this.ctx, VIDEO_WIDTH, VIDEO_HEIGHT);
   }
 
   private buildLayout(): void {
@@ -93,12 +133,12 @@ export class StudioApp {
         <main class="studio-main">
           <section class="stage-panel">
             <div class="preview-frame-wrap">
-              <canvas class="preview-canvas" width="${VIDEO_WIDTH}" height="${VIDEO_HEIGHT}"></canvas>
+              <canvas class="preview-canvas" width="540" height="960"></canvas>
             </div>
 
             <div class="stage-toolbar">
               <div class="stage-progress-row">
-                <span data-role="time-label">0.0s / 18.0s</span>
+                <span data-role="time-label">0.0s • Auto (cap 45s)</span>
                 <span data-role="frame-label">Frame 0</span>
               </div>
               <div class="stage-bar-track">
@@ -126,10 +166,10 @@ export class StudioApp {
               <section class="card export-box">
                 <div class="card-title-row">
                   <span class="card-title">Render 1080×1920 @ 60fps MP4</span>
-                  <span class="field-value" data-role="export-spec">48kHz AAC + 6x Substeps</span>
+                  <span class="field-value" data-role="export-spec">48kHz AAC + Full-HD</span>
                 </div>
                 <p style="margin: 0; font-size: 13px; color: var(--text-muted); line-height: 1.45;">
-                  Pauses live preview and steps physics deterministically at exact <code>1/60s</code> intervals with OfflineAudioContext synthesis (music bed + collision SFX at 100% level).
+                  Pauses live preview and steps physics deterministically at exact <code>1/60s</code> intervals with OfflineAudioContext synthesis. When <strong>Auto Duration</strong> is ON, export stops cleanly right on the game finale.
                 </p>
                 <button type="button" class="btn btn-accent" style="width: 100%; padding: 13px;" data-action="start-export">
                   🎬 Render & Export MP4
@@ -188,7 +228,6 @@ export class StudioApp {
     this.exportCancelBtnEl = this.root.querySelector('[data-action="cancel-export"]')!;
     this.exportResultCardEl = this.root.querySelector('[data-role="export-result"]')!;
 
-    // Panels
     this.controlsPanel = new ControlsPanel(this.controlsTabEl, this.simId, this.config, {
       onSelectSim: (simId) => this.selectSim(simId),
       onConfigChange: (next) => this.applyConfig(next),
@@ -200,15 +239,17 @@ export class StudioApp {
       getCurrentState: () => ({ simId: this.simId, config: { ...this.config } }),
       onLoadPreset: (simId, config) => {
         this.simId = simId;
-        this.config = { ...config };
+        this.config = {
+          ...getDefaultConfig(simId),
+          ...config,
+        };
         this.controlsPanel.update(this.simId, this.config);
-        this.initSimulation();
+        this.restartCleanSimulation();
         this.switchMainTab('studio');
       },
       onNotify: (msg) => this.showToast(msg),
     });
 
-    // Main tab switching
     const mainTabs = this.root.querySelector('[data-role="main-tabs"]')!;
     mainTabs.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-tab]');
@@ -216,7 +257,6 @@ export class StudioApp {
       this.switchMainTab(btn.dataset.tab as 'studio' | 'export' | 'library');
     });
 
-    // Resume Web Audio on the very first tap/click/key anywhere in the studio
     const unlockAudio = () => {
       void this.audio.resume();
     };
@@ -224,18 +264,21 @@ export class StudioApp {
       document.addEventListener(evt, unlockAudio, { capture: true, passive: true });
     }
 
-    // Toolbar buttons
     this.playBtnEl.addEventListener('click', () => {
       void this.audio.resume();
       this.playing = !this.playing;
       this.audio.setPlaying(this.playing);
       this.playBtnEl.textContent = this.playing ? '⏸ Pause' : '▶ Play';
-      if (this.playing) this.lastTickMs = performance.now();
+      if (this.playing) {
+        this.startRaf();
+      } else {
+        this.stopRaf();
+      }
     });
 
     this.root.querySelector('[data-action="restart"]')!.addEventListener('click', () => {
       void this.audio.resume();
-      this.initSimulation();
+      this.restartCleanSimulation();
     });
 
     this.muteBtnEl.addEventListener('click', () => {
@@ -252,7 +295,6 @@ export class StudioApp {
       this.safeZoneBtnEl.classList.toggle('btn-active', this.safeZoneVisible);
     });
 
-    // Export actions
     this.quickExportBtnEl.addEventListener('click', () => {
       this.switchMainTab('export');
       if (!this.exporting) void this.startExport();
@@ -293,63 +335,93 @@ export class StudioApp {
   private selectSim(simId: string): void {
     this.simId = simId;
     this.config = getDefaultConfig(simId);
-    this.sim = getSimPlugin(simId).create();
     this.controlsPanel.update(this.simId, this.config);
-    this.initSimulation();
+    this.restartCleanSimulation();
   }
 
   private applyConfig(nextConfig: SimConfig): void {
     this.config = { ...nextConfig };
-    this.initSimulation();
+    this.restartCleanSimulation();
   }
 
   private handleNewSeed(): void {
     const seed = Math.floor(Math.random() * 999999) + 1;
     this.config = { ...this.config, seed };
     this.controlsPanel.update(this.simId, this.config);
-    this.initSimulation();
+    this.restartCleanSimulation();
   }
 
   private handleRandomizeAll(): void {
     const seed = Math.floor(Math.random() * 0x7fffffff) + 1;
-    this.config = randomizeConfig(this.simId, seed);
+    const prevAuto = this.config.autoDuration;
+    this.config = {
+      ...randomizeConfig(this.simId, seed),
+      autoDuration: prevAuto,
+    };
     this.controlsPanel.update(this.simId, this.config);
-    this.initSimulation();
+    this.restartCleanSimulation();
     this.showToast(`Randomized ${getSimPlugin(this.simId).name} (Seed ${this.config.seed})`);
   }
 
-  private initSimulation(): void {
+  /**
+   * Guarantees zero stacked RAF loops, zero overlapping audio loops,
+   * clean canvas transform/composite state, and exact single sim.init().
+   */
+  private restartCleanSimulation(): void {
+    this.stopRaf();
+    this.audio.stopAll();
+    this.runner.reset();
+
     const plugin = getSimPlugin(this.simId);
     this.audio.setScale(this.config.scale ?? 'pentatonic');
     this.audio.setProfile(plugin.soundProfile);
-    this.audio.resetBackground();
-    this.runner.reset();
+
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.ctx.globalAlpha = 1;
+    this.ctx.globalCompositeOperation = 'source-over';
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+
     this.sim = plugin.create();
     this.sim.init(this.config.seed, this.config);
-    this.sim.render(this.ctx, VIDEO_WIDTH, VIDEO_HEIGHT);
+    this.simInitCount++;
+    this.renderCurrentFrame();
     this.updateStageReadout();
+
+    if (this.playing && !this.exporting) {
+      this.startRaf();
+    }
   }
 
   private updateStageReadout(): void {
     const simTime = this.runner.simTime;
-    const dur = Math.max(1, this.config.duration);
-    const pct = Math.min(100, (simTime / dur) * 100);
-    this.timeLabelEl.textContent = `${simTime.toFixed(1)}s / ${dur.toFixed(1)}s`;
+    const autoOn = this.config.autoDuration !== false;
+    const targetDur = Math.max(1, autoOn ? this.config.maxDuration ?? 45 : this.config.duration);
+    const pct = Math.min(100, (simTime / targetDur) * 100);
+    this.timeLabelEl.textContent = autoOn
+      ? `${simTime.toFixed(1)}s • Auto (cap ${targetDur}s)`
+      : `${simTime.toFixed(1)}s / ${targetDur.toFixed(1)}s`;
     this.frameLabelEl.textContent = `Frame ${this.runner.frameCount}`;
     this.stageProgressFillEl.style.width = `${pct}%`;
   }
 
   private startRaf(): void {
-    if (this.rafId !== null) return;
-    this.lastTickMs = performance.now();
+    // Always guarantee a single active RAF loop
+    this.stopRaf();
+    this.lastTickMs = 0;
+
     const tick = (nowMs: number) => {
-      this.rafId = requestAnimationFrame(tick);
+      if (this.rafId === null) return;
       if (this.exporting || !this.playing) {
-        this.lastTickMs = nowMs;
+        this.rafId = null;
+        this.activeRafLoops = 0;
+        this.lastTickMs = 0;
         return;
       }
 
-      const elapsedSec = (nowMs - this.lastTickMs) / 1000;
+      if (this.lastTickMs === 0) {
+        this.lastTickMs = nowMs;
+      }
+      const elapsedSec = Math.min(0.05, Math.max(0, (nowMs - this.lastTickMs) / 1000));
       this.lastTickMs = nowMs;
 
       const stepped = this.runner.advanceRealtime(elapsedSec, (subDt) => {
@@ -359,14 +431,24 @@ export class StudioApp {
       });
 
       if (stepped > 0) {
-        if (this.runner.simTime >= this.config.duration) {
-          this.initSimulation();
-        } else {
-          this.sim.render(this.ctx, VIDEO_WIDTH, VIDEO_HEIGHT);
-          this.updateStageReadout();
+        const autoOn = this.config.autoDuration !== false;
+        const limitSec = autoOn ? Math.max(5, this.config.maxDuration ?? 45) : Math.max(1, this.config.duration);
+        const reachedEnd = autoOn
+          ? (this.runner.simTime >= 1.0 && this.sim.isFinished()) || this.runner.simTime >= limitSec
+          : this.runner.simTime >= limitSec;
+
+        if (reachedEnd) {
+          this.restartCleanSimulation();
+          return;
         }
+        this.renderCurrentFrame();
+        this.updateStageReadout();
       }
+
+      this.rafId = requestAnimationFrame(tick);
     };
+
+    this.activeRafLoops = 1;
     this.rafId = requestAnimationFrame(tick);
   }
 
@@ -375,6 +457,8 @@ export class StudioApp {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.activeRafLoops = 0;
+    this.lastTickMs = 0;
   }
 
   private async startExport(): Promise<void> {
@@ -382,9 +466,9 @@ export class StudioApp {
     this.exporting = true;
     const wasPlaying = this.playing;
 
-    // Pause real-time rAF & live background music during deterministic export
     this.stopRaf();
     this.audio.setPlaying(false);
+    this.audio.stopAll();
     this.exportAbortController = new AbortController();
 
     this.exportBtnEl.disabled = true;
@@ -412,7 +496,7 @@ export class StudioApp {
           simName: plugin.name,
           title: this.config.titleText || `${plugin.name} #${this.config.seed}`,
           seed: this.config.seed,
-          duration: result.durationSec,
+          duration: Number(result.durationSec.toFixed(2)),
           mimeType: result.mimeType,
           extension: result.extension,
           method: result.method,
@@ -428,8 +512,8 @@ export class StudioApp {
       const filename = `${this.simId}_seed-${this.config.seed}.${result.extension}`;
       const codecLabel =
         result.method === 'webcodecs'
-          ? `H.264 + ${result.audioCodec?.toUpperCase() ?? 'Video'}`
-          : 'MediaRecorder';
+          ? `H.264 + ${result.audioCodec?.toUpperCase() ?? 'Video'} • ${result.durationSec.toFixed(1)}s`
+          : `MediaRecorder • ${result.durationSec.toFixed(1)}s`;
 
       this.exportResultCardEl.style.display = 'flex';
       this.exportResultCardEl.innerHTML = `
@@ -446,7 +530,7 @@ export class StudioApp {
       if (saved) {
         void this.libraryPanel.refresh();
       }
-      this.showToast(`Rendered ${filename} (${sizeMb} MB)`);
+      this.showToast(`Rendered ${filename} (${result.durationSec.toFixed(1)}s, ${sizeMb} MB)`);
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         this.showToast('Export cancelled');
@@ -466,7 +550,9 @@ export class StudioApp {
       this.exportAbortController = null;
       this.playing = wasPlaying;
       this.audio.setPlaying(wasPlaying);
-      this.startRaf();
+      if (wasPlaying) {
+        this.startRaf();
+      }
     }
   }
 
@@ -487,7 +573,10 @@ export class StudioApp {
     this.exportPctEl.textContent = `${pct}%`;
     this.exportFillEl.style.width = `${pct}%`;
     const etaText = p.etaSeconds !== null && p.etaSeconds > 0.5 ? ` • ~${Math.ceil(p.etaSeconds)}s left` : '';
-    this.exportMetaEl.textContent = `Frame ${p.currentFrame} / ${p.totalFrames}${etaText}`;
+    const frameStatus = p.autoDuration
+      ? `Frame ${p.currentFrame} (max ${p.totalFrames})`
+      : `Frame ${p.currentFrame} / ${p.totalFrames}`;
+    this.exportMetaEl.textContent = `${frameStatus}${etaText}`;
   }
 
   private showToast(message: string): void {

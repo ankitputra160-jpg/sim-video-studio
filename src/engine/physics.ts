@@ -70,6 +70,80 @@ export class PhysicsRunner {
   }
 }
 
+/**
+ * Lightweight spatial hash grid for fast O(N) broadphase circle collisions.
+ * Reuses cell buckets across frames to keep GC pressure near zero.
+ */
+export class SpatialHashGrid<T extends { x: number; y: number; radius: number }> {
+  private readonly cellSize: number;
+  private readonly buckets = new Map<number, T[]>();
+
+  constructor(cellSize = 80) {
+    this.cellSize = Math.max(16, cellSize);
+  }
+
+  private hashCell(cx: number, cy: number): number {
+    return ((cx + 512) << 12) ^ (cy + 512);
+  }
+
+  clear(): void {
+    for (const arr of this.buckets.values()) {
+      arr.length = 0;
+    }
+  }
+
+  insert(item: T): void {
+    const minCx = Math.floor((item.x - item.radius) / this.cellSize);
+    const maxCx = Math.floor((item.x + item.radius) / this.cellSize);
+    const minCy = Math.floor((item.y - item.radius) / this.cellSize);
+    const maxCy = Math.floor((item.y + item.radius) / this.cellSize);
+
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = this.hashCell(cx, cy);
+        let bucket = this.buckets.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.buckets.set(key, bucket);
+        }
+        bucket.push(item);
+      }
+    }
+  }
+
+  /**
+   * Iterates over unique candidate pairs `(items[i], items[j])` with `i < j`.
+   */
+  forEachPair(items: readonly T[], onPair: (a: T, b: T) => void): void {
+    this.clear();
+    const indexByItem = new Map<T, number>();
+    for (let i = 0; i < items.length; i++) {
+      indexByItem.set(items[i], i);
+      this.insert(items[i]);
+    }
+
+    const seen = new Set<number>();
+    for (const bucket of this.buckets.values()) {
+      const len = bucket.length;
+      if (len < 2) continue;
+      for (let i = 0; i < len; i++) {
+        const a = bucket[i];
+        const ia = indexByItem.get(a)!;
+        for (let j = i + 1; j < len; j++) {
+          const b = bucket[j];
+          const ib = indexByItem.get(b)!;
+          const lo = ia < ib ? ia : ib;
+          const hi = ia < ib ? ib : ia;
+          const pairKey = (lo << 14) | hi;
+          if (seen.has(pairKey)) continue;
+          seen.add(pairKey);
+          onPair(items[lo], items[hi]);
+        }
+      }
+    }
+  }
+}
+
 export function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
 }

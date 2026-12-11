@@ -1,6 +1,8 @@
 import type { ColorPalette } from '../engine/palettes';
 import { clamp } from '../engine/physics';
 
+export const MAX_PARTICLES = 200;
+
 export interface Particle {
   x: number;
   y: number;
@@ -41,30 +43,47 @@ export function spawnParticles(
     const angle = rng() * Math.PI * 2;
     const speed = speedMin + rng() * (speedMax - speedMin);
     const maxLife = lifeSec * (0.7 + rng() * 0.6);
-    pool.push({
-      x,
-      y,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed,
-      radius: radiusMin + rng() * (radiusMax - radiusMin),
-      color,
-      alpha: 1,
-      life: maxLife,
-      maxLife,
-    });
-  }
-  if (pool.length > 600) {
-    pool.splice(0, pool.length - 600);
+    if (pool.length >= MAX_PARTICLES) {
+      // Overwrite oldest slot to avoid array splice churn
+      const idx = Math.floor(rng() * MAX_PARTICLES);
+      const p = pool[idx];
+      p.x = x;
+      p.y = y;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed;
+      p.radius = radiusMin + rng() * (radiusMax - radiusMin);
+      p.color = color;
+      p.alpha = 1;
+      p.life = maxLife;
+      p.maxLife = maxLife;
+    } else {
+      pool.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        radius: radiusMin + rng() * (radiusMax - radiusMin),
+        color,
+        alpha: 1,
+        life: maxLife,
+        maxLife,
+      });
+    }
   }
 }
 
 export function stepParticles(pool: Particle[], dt: number, gravity = 280): void {
   const drag = Math.pow(0.94, dt * 60);
-  for (let i = pool.length - 1; i >= 0; i--) {
+  let i = pool.length - 1;
+  while (i >= 0) {
     const p = pool[i];
     p.life -= dt;
     if (p.life <= 0) {
-      pool.splice(i, 1);
+      // Zero-GC swap-remove
+      const last = pool.length - 1;
+      if (i !== last) pool[i] = pool[last];
+      pool.pop();
+      i--;
       continue;
     }
     p.vx *= drag;
@@ -72,13 +91,15 @@ export function stepParticles(pool: Particle[], dt: number, gravity = 280): void
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.alpha = clamp(p.life / p.maxLife, 0, 1);
+    i--;
   }
 }
 
 export function renderParticles(ctx: CanvasRenderingContext2D, pool: readonly Particle[]): void {
   if (pool.length === 0) return;
   ctx.save();
-  for (const p of pool) {
+  for (let i = 0; i < pool.length; i++) {
+    const p = pool[i];
     ctx.globalAlpha = p.alpha;
     ctx.fillStyle = p.color;
     ctx.beginPath();
@@ -89,15 +110,20 @@ export function renderParticles(ctx: CanvasRenderingContext2D, pool: readonly Pa
 }
 
 export function stepFloatingLabels(labels: FloatingLabel[], dt: number): void {
-  for (let i = labels.length - 1; i >= 0; i--) {
+  let i = labels.length - 1;
+  while (i >= 0) {
     const l = labels[i];
     l.life -= dt;
     if (l.life <= 0) {
-      labels.splice(i, 1);
+      const last = labels.length - 1;
+      if (i !== last) labels[i] = labels[last];
+      labels.pop();
+      i--;
       continue;
     }
     l.y += l.vy * dt;
     l.vy *= Math.pow(0.95, dt * 60);
+    i--;
   }
 }
 
@@ -109,7 +135,8 @@ export function renderFloatingLabels(
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  for (const l of labels) {
+  for (let i = 0; i < labels.length; i++) {
+    const l = labels[i];
     const alpha = clamp(l.life / l.maxLife, 0, 1);
     ctx.globalAlpha = alpha;
     ctx.font = `900 ${Math.round(l.size)}px "Inter", "Segoe UI", system-ui, sans-serif`;
@@ -122,6 +149,85 @@ export function renderFloatingLabels(
   ctx.restore();
 }
 
+/**
+ * Fast mobile-friendly neon glow circle using translucent layered halos (zero shadowBlur).
+ */
+export function drawGlowCircle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  color: string,
+  haloScale = 1.6,
+  haloAlpha = 0.24
+): void {
+  ctx.save();
+  ctx.globalAlpha = haloAlpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, radius * haloScale, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// Cached static studio background canvases keyed by palette id
+const bgCache = new Map<string, HTMLCanvasElement>();
+
+function getOrCreateBgCanvas(width: number, height: number, palette: ColorPalette): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${palette.id}_${width}x${height}`;
+  const cached = bgCache.get(key);
+  if (cached) return cached;
+
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const oCtx = off.getContext('2d', { alpha: false });
+  if (!oCtx) return null;
+
+  const grad = oCtx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0, palette.bgTop);
+  grad.addColorStop(1, palette.bgBottom);
+  oCtx.fillStyle = grad;
+  oCtx.fillRect(0, 0, width, height);
+
+  const rad = oCtx.createRadialGradient(
+    width * 0.5,
+    height * 0.48,
+    20,
+    width * 0.5,
+    height * 0.48,
+    width * 0.68
+  );
+  rad.addColorStop(0, `${palette.accent}18`);
+  rad.addColorStop(1, 'rgba(0,0,0,0)');
+  oCtx.fillStyle = rad;
+  oCtx.fillRect(0, 0, width, height);
+
+  oCtx.strokeStyle = palette.grid;
+  oCtx.lineWidth = 1.5;
+  const step = 90;
+  oCtx.beginPath();
+  for (let x = step; x < width; x += step) {
+    oCtx.moveTo(x, 0);
+    oCtx.lineTo(x, height);
+  }
+  for (let y = step; y < height; y += step) {
+    oCtx.moveTo(0, y);
+    oCtx.lineTo(width, y);
+  }
+  oCtx.stroke();
+
+  if (bgCache.size > 12) bgCache.clear();
+  bgCache.set(key, off);
+  return off;
+}
+
 export function drawStudioBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -129,43 +235,21 @@ export function drawStudioBackground(
   palette: ColorPalette,
   ambientPulse = 0
 ): void {
-  const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0, palette.bgTop);
-  grad.addColorStop(1, palette.bgBottom);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, width, height);
-
-  // Center radial ambient glow
-  const glowRadius = width * (0.65 + ambientPulse * 0.08);
-  const rad = ctx.createRadialGradient(
-    width * 0.5,
-    height * 0.48,
-    20,
-    width * 0.5,
-    height * 0.48,
-    glowRadius
-  );
-  rad.addColorStop(0, `${palette.accent}${ambientPulse > 0.05 ? '22' : '12'}`);
-  rad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = rad;
-  ctx.fillRect(0, 0, width, height);
-
-  // Crisp subtle grid lines
-  ctx.save();
-  ctx.strokeStyle = palette.grid;
-  ctx.lineWidth = 1.5;
-  const step = 90;
-  ctx.beginPath();
-  for (let x = step; x < width; x += step) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
+  const cached = getOrCreateBgCanvas(width, height, palette);
+  if (cached) {
+    ctx.drawImage(cached, 0, 0, width, height);
+  } else {
+    ctx.fillStyle = palette.bgTop;
+    ctx.fillRect(0, 0, width, height);
   }
-  for (let y = step; y < height; y += step) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
+
+  if (ambientPulse > 0.04) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.18, ambientPulse * 0.14);
+    ctx.fillStyle = palette.accent;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
   }
-  ctx.stroke();
-  ctx.restore();
 }
 
 export function drawRoundRectPath(
@@ -204,7 +288,6 @@ export function drawTitleBanner(
     const fontSize = trimmed.length > 26 ? 48 : trimmed.length > 18 ? 56 : 64;
     ctx.font = `900 ${fontSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
 
-    // Measure and draw subtle dark translucent pill for legibility over any action
     const textWidth = Math.min(width - 140, ctx.measureText(trimmed).width + 72);
     const pillX = (width - textWidth) / 2;
     const pillY = 170;

@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, resolveCircleSegment } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  drawGlowCircle,
   drawStudioBackground,
   drawTitleBanner,
   renderFloatingLabels,
@@ -56,6 +57,7 @@ export class SpiralShatterSim implements Simulation {
   private noteStep = 0;
   private pulse = 0;
   private won = false;
+  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
@@ -70,10 +72,11 @@ export class SpiralShatterSim implements Simulation {
     this.noteStep = 0;
     this.pulse = 0;
     this.won = false;
+    this.outroTimer = 0;
 
     const turns = clamp(Number(config.spiralTurns ?? 3.8), 2.0, 5.5);
     const segHp = clamp(Math.round(Number(config.segmentHealth ?? 1)), 1, 3);
-    const segCount = Math.round(turns * 26);
+    const segCount = Math.round(turns * 16);
     const minR = 95;
     const maxR = 445;
 
@@ -100,7 +103,7 @@ export class SpiralShatterSim implements Simulation {
 
     const count = clamp(Math.round(Number(config.ballCount ?? 2)), 1, 6);
     const orbRadius = clamp(Number(config.carveRadius ?? 18), 12, 28);
-    const speed = 390 * clamp(config.speed, 0.35, 2.5);
+    const speed = 410 * clamp(config.speed, 0.35, 2.5);
 
     for (let i = 0; i < count; i++) {
       const a = this.rng.range(0, Math.PI * 2);
@@ -118,7 +121,14 @@ export class SpiralShatterSim implements Simulation {
     }
   }
 
+  isFinished(): boolean {
+    return this.won && this.outroTimer >= 1.2;
+  }
+
   step(dt: number, audioTrigger: AudioTriggerFn): void {
+    if (this.won) {
+      this.outroTimer += dt;
+    }
     const speedMult = clamp(this.config.speed, 0.35, 2.5);
     const rotSpeed = clamp(Number(this.config.rotSpeed ?? 0.9), 0.1, 2.5) * speedMult;
     const gravity = this.config.gravity * 650;
@@ -134,7 +144,7 @@ export class SpiralShatterSim implements Simulation {
     for (const orb of this.orbs) {
       orb.vy += gravity * dt;
       const curSp = Math.hypot(orb.vx, orb.vy);
-      const minSp = 310 * speedMult;
+      const minSp = 330 * speedMult;
       const maxSp = 1150 * speedMult;
       if (curSp < minSp && curSp > 1e-4) {
         orb.vx = (orb.vx / curSp) * minSp;
@@ -149,7 +159,6 @@ export class SpiralShatterSim implements Simulation {
 
       const pan = clamp((orb.x - CX) / 450, -0.85, 0.85);
 
-      // Spiral segment collisions
       for (const seg of this.segments) {
         if (seg.broken) continue;
         const ax = CX + Math.cos(seg.a1 + this.rotAngle) * seg.r1;
@@ -175,7 +184,7 @@ export class SpiralShatterSim implements Simulation {
               mx,
               my,
               seg.color,
-              9,
+              7,
               () => this.rng.next(),
               120,
               360,
@@ -203,10 +212,18 @@ export class SpiralShatterSim implements Simulation {
         }
       }
 
-      // Outer showcase containment
       const dx = orb.x - CX;
       const dy = orb.y - CY;
       const dist = Math.hypot(dx, dy);
+      // If orb carved out to the final outer barrier, shatter remaining spiral in a finale wave!
+      if (!this.won && dist >= 445 && this.brokenCount >= Math.floor(this.segments.length * 0.3)) {
+        for (const rem of this.segments) {
+          if (!rem.broken) {
+            rem.broken = true;
+            this.brokenCount++;
+          }
+        }
+      }
       if (dist + orb.radius > OUTER_BOUND_R) {
         const nx = dist > 1e-5 ? -dx / dist : 0;
         const ny = dist > 1e-5 ? -dy / dist : -1;
@@ -222,7 +239,7 @@ export class SpiralShatterSim implements Simulation {
       const last = orb.trail[orb.trail.length - 1];
       if (!last || Math.hypot(orb.x - last.x, orb.y - last.y) > 5) {
         orb.trail.push({ x: orb.x, y: orb.y });
-        if (orb.trail.length > 20) orb.trail.shift();
+        if (orb.trail.length > 18) orb.trail.shift();
       }
     }
 
@@ -253,7 +270,6 @@ export class SpiralShatterSim implements Simulation {
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
 
-    // Outer boundary ring
     ctx.save();
     ctx.strokeStyle = this.palette.border;
     ctx.lineWidth = 6;
@@ -262,7 +278,6 @@ export class SpiralShatterSim implements Simulation {
     ctx.stroke();
     ctx.restore();
 
-    // Spiral segments
     ctx.save();
     ctx.lineCap = 'round';
     for (const seg of this.segments) {
@@ -281,30 +296,24 @@ export class SpiralShatterSim implements Simulation {
     }
     ctx.restore();
 
-    // Orbs
     for (const orb of this.orbs) {
       if (orb.trail.length > 1) {
+        ctx.save();
+        ctx.strokeStyle = orb.color;
+        ctx.lineCap = 'round';
         for (let i = 1; i < orb.trail.length; i++) {
           const t = i / orb.trail.length;
-          ctx.save();
           ctx.globalAlpha = t * 0.45;
-          ctx.strokeStyle = orb.color;
           ctx.lineWidth = orb.radius * 1.3 * t;
-          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(orb.trail[i - 1].x, orb.trail[i - 1].y);
           ctx.lineTo(orb.trail[i].x, orb.trail[i].y);
           ctx.stroke();
-          ctx.restore();
         }
+        ctx.restore();
       }
+      drawGlowCircle(ctx, orb.x, orb.y, orb.radius, orb.color, 1.5, 0.25);
       ctx.save();
-      ctx.shadowColor = orb.color;
-      ctx.shadowBlur = 22;
-      ctx.fillStyle = orb.color;
-      ctx.beginPath();
-      ctx.arc(orb.x, orb.y, orb.radius, 0, Math.PI * 2);
-      ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,0.72)';
       ctx.beginPath();
       ctx.arc(orb.x - orb.radius * 0.25, orb.y - orb.radius * 0.25, orb.radius * 0.3, 0, Math.PI * 2);

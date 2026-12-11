@@ -1,5 +1,11 @@
 import { getPalette, type ColorPalette } from '../engine/palettes';
-import { clamp, lerp, resolveCircleCircle, resolveCircleSegment } from '../engine/physics';
+import {
+  clamp,
+  lerp,
+  resolveCircleCircle,
+  resolveCircleSegment,
+  SpatialHashGrid,
+} from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
   drawRoundRectPath,
@@ -68,6 +74,7 @@ export class MarbleRaceSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private grid = new SpatialHashGrid<Marble>(70);
 
   private marbles: Marble[] = [];
   private bumpers: Bumper[] = [];
@@ -82,6 +89,9 @@ export class MarbleRaceSim implements Simulation {
   private elapsed = 0;
   private noteStep = 0;
   private finishedCount = 0;
+  private firstFinishTime = -1;
+  private raceEnded = false;
+  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
@@ -92,13 +102,15 @@ export class MarbleRaceSim implements Simulation {
     this.elapsed = 0;
     this.noteStep = 0;
     this.finishedCount = 0;
+    this.firstFinishTime = -1;
+    this.raceEnded = false;
+    this.outroTimer = 0;
 
     const lengthOpt = String(config.courseLength ?? 'medium');
     this.courseHeight = lengthOpt === 'short' ? 3500 : lengthOpt === 'long' ? 6200 : 4700;
     this.finishY = this.courseHeight - 280;
     this.cameraY = 0;
 
-    // Spawn marbles across top starting gate
     const count = clamp(Math.round(Number(config.ballCount ?? 8)), 2, 16);
     const radius = clamp(24 - count * 0.45, 15, 22);
     const gateSpan = RIGHT_WALL - LEFT_WALL - 140;
@@ -123,7 +135,6 @@ export class MarbleRaceSim implements Simulation {
       });
     }
 
-    // Generate deterministic obstacle sections
     this.bumpers = [];
     this.rails = [];
     this.spinners = [];
@@ -132,15 +143,13 @@ export class MarbleRaceSim implements Simulation {
     const sectionStart = START_Y + 260;
     const sectionEnd = this.finishY - 220;
     const totalSpan = sectionEnd - sectionStart;
-
-    // Place alternating funnel rails + Plinko bumper clusters
     const rows = Math.floor(totalSpan / 220);
+
     for (let r = 0; r < rows; r++) {
       const y = sectionStart + r * 220;
       const mode = r % 3;
 
       if (mode === 0) {
-        // Peg grid row
         const cols = r % 2 === 0 ? 5 : 4;
         const margin = cols === 5 ? 160 : 220;
         const stepX = (RIGHT_WALL - LEFT_WALL - margin * 2 + 120) / Math.max(1, cols - 1);
@@ -155,7 +164,6 @@ export class MarbleRaceSim implements Simulation {
           });
         }
       } else if (mode === 1) {
-        // Angled deflection rails
         const flip = (r + this.rng.int(0, 1)) % 2 === 0;
         const slope = 95;
         if (flip) {
@@ -194,7 +202,6 @@ export class MarbleRaceSim implements Simulation {
           });
         }
       } else {
-        // Center diamond divider bumper + side pegs
         this.bumpers.push({
           x: 540 + this.rng.range(-50, 50),
           y,
@@ -222,7 +229,6 @@ export class MarbleRaceSim implements Simulation {
       }
     }
 
-    // Place rotating spinners evenly down the course
     for (let s = 0; s < spinnerCount; s++) {
       const y = sectionStart + ((s + 0.6) / Math.max(1, spinnerCount)) * totalSpan;
       const x = s % 2 === 0 ? 540 + this.rng.range(-120, 120) : this.rng.range(310, 770);
@@ -239,8 +245,21 @@ export class MarbleRaceSim implements Simulation {
     }
   }
 
+  isFinished(): boolean {
+    return this.raceEnded && this.outroTimer >= 1.5;
+  }
+
   step(dt: number, audioTrigger: AudioTriggerFn): void {
     this.elapsed += dt;
+    if (this.raceEnded) {
+      this.outroTimer += dt;
+    } else if (
+      this.finishedCount >= this.marbles.length ||
+      (this.firstFinishTime >= 0 && this.elapsed - this.firstFinishTime >= 3.2)
+    ) {
+      this.raceEnded = true;
+    }
+
     const speedMult = clamp(this.config.speed, 0.3, 2.5);
     const gravity = Math.max(220, this.config.gravity * 960 * speedMult);
     const restitution = clamp(this.config.bounce, 0.3, 1.05);
@@ -254,7 +273,6 @@ export class MarbleRaceSim implements Simulation {
 
     for (const m of this.marbles) {
       m.vy += gravity * dt;
-      // Gentle terminal velocity cap
       const maxSp = 1280 * speedMult;
       const sp = Math.hypot(m.vx, m.vy);
       if (sp > maxSp) {
@@ -267,7 +285,6 @@ export class MarbleRaceSim implements Simulation {
 
       const pan = clamp((m.x - 540) / 460, -0.85, 0.85);
 
-      // Side walls
       if (m.x - m.radius < LEFT_WALL) {
         m.x = LEFT_WALL + m.radius;
         if (m.vx < 0) m.vx = -m.vx * restitution;
@@ -276,7 +293,6 @@ export class MarbleRaceSim implements Simulation {
         if (m.vx > 0) m.vx = -m.vx * restitution;
       }
 
-      // Floor at bottom of course
       const floorY = this.courseHeight - 80;
       if (m.y + m.radius > floorY) {
         m.y = floorY - m.radius;
@@ -284,7 +300,6 @@ export class MarbleRaceSim implements Simulation {
         m.vx *= Math.pow(0.92, dt * 60);
       }
 
-      // Bumpers
       for (const b of this.bumpers) {
         if (Math.abs(b.y - m.y) > b.radius + m.radius + 4) continue;
         const impact = resolveCircleCircle(
@@ -300,7 +315,7 @@ export class MarbleRaceSim implements Simulation {
             m.x,
             m.y,
             b.color,
-            6,
+            5,
             () => this.rng.next(),
             90,
             260,
@@ -317,7 +332,6 @@ export class MarbleRaceSim implements Simulation {
         }
       }
 
-      // Static rails
       for (const rail of this.rails) {
         const minY = Math.min(rail.ay, rail.by) - m.radius - rail.thickness;
         const maxY = Math.max(rail.ay, rail.by) + m.radius + rail.thickness;
@@ -342,7 +356,6 @@ export class MarbleRaceSim implements Simulation {
         }
       }
 
-      // Rotating spinners
       for (const spn of this.spinners) {
         if (Math.abs(spn.y - m.y) > spn.length + m.radius + spn.thickness) continue;
         for (let b = 0; b < spn.blades; b++) {
@@ -372,7 +385,7 @@ export class MarbleRaceSim implements Simulation {
               m.x,
               m.y,
               spn.color,
-              5,
+              4,
               () => this.rng.next(),
               100,
               280,
@@ -390,7 +403,6 @@ export class MarbleRaceSim implements Simulation {
         }
       }
 
-      // Anti-stall nudge if caught near zero speed before finish
       if (!m.finished && Math.hypot(m.vx, m.vy) < 42) {
         m.stallTimer += dt;
         if (m.stallTimer > 0.25) {
@@ -402,19 +414,21 @@ export class MarbleRaceSim implements Simulation {
         m.stallTimer = 0;
       }
 
-      // Check finish line crossing
       if (!m.finished && m.y >= this.finishY) {
         m.finished = true;
         this.finishedCount++;
         m.finishRank = this.finishedCount;
         m.finishTime = this.elapsed;
+        if (this.firstFinishTime < 0) {
+          this.firstFinishTime = this.elapsed;
+        }
 
         spawnParticles(
           this.particles,
           m.x,
           this.finishY,
           m.color,
-          28,
+          20,
           () => this.rng.next(),
           160,
           520,
@@ -451,7 +465,6 @@ export class MarbleRaceSim implements Simulation {
         });
       }
 
-      // Trail update
       const last = m.trail[m.trail.length - 1];
       if (!last || Math.hypot(m.x - last.x, m.y - last.y) > 8) {
         m.trail.push({ x: m.x, y: m.y });
@@ -459,17 +472,11 @@ export class MarbleRaceSim implements Simulation {
       }
     }
 
-    // Marble-to-marble collisions
-    for (let i = 0; i < this.marbles.length; i++) {
-      for (let j = i + 1; j < this.marbles.length; j++) {
-        const a = this.marbles[i];
-        const b = this.marbles[j];
-        if (Math.abs(a.y - b.y) > a.radius + b.radius + 2) continue;
-        resolveCircleCircle(a, b, restitution);
-      }
-    }
+    // Spatial hash broadphase for marble-vs-marble collisions
+    this.grid.forEachPair(this.marbles, (a, b) => {
+      resolveCircleCircle(a, b, restitution);
+    });
 
-    // Smooth camera tracking the leading unfinished marble (or leader near finish)
     const sorted = [...this.marbles].sort((a, b) => b.y - a.y);
     const focusY = sorted.length > 0 ? lerp(sorted[0].y, sorted[Math.min(1, sorted.length - 1)].y, 0.25) : 960;
     const targetCam = clamp(focusY - 820, 0, this.courseHeight - 1920);
@@ -487,11 +494,12 @@ export class MarbleRaceSim implements Simulation {
 
     drawStudioBackground(ctx, 1080, 1920, this.palette);
 
-    // World space transform
+    const viewTop = this.cameraY - 120;
+    const viewBot = this.cameraY + 2040;
+
     ctx.save();
     ctx.translate(0, -this.cameraY);
 
-    // Course outer track walls
     ctx.strokeStyle = this.palette.border;
     ctx.lineWidth = 8;
     ctx.beginPath();
@@ -501,19 +509,20 @@ export class MarbleRaceSim implements Simulation {
     ctx.lineTo(RIGHT_WALL, 260);
     ctx.stroke();
 
-    // Checkered finish line
-    const sqSize = 28;
-    const cols = Math.floor((RIGHT_WALL - LEFT_WALL) / sqSize);
-    for (let row = 0; row < 2; row++) {
-      for (let col = 0; col < cols; col++) {
-        ctx.fillStyle = (row + col) % 2 === 0 ? '#f8fafc' : '#111827';
-        ctx.fillRect(LEFT_WALL + col * sqSize, this.finishY + row * sqSize, sqSize, sqSize);
+    if (this.finishY >= viewTop && this.finishY <= viewBot) {
+      const sqSize = 28;
+      const cols = Math.floor((RIGHT_WALL - LEFT_WALL) / sqSize);
+      for (let row = 0; row < 2; row++) {
+        for (let col = 0; col < cols; col++) {
+          ctx.fillStyle = (row + col) % 2 === 0 ? '#f8fafc' : '#111827';
+          ctx.fillRect(LEFT_WALL + col * sqSize, this.finishY + row * sqSize, sqSize, sqSize);
+        }
       }
     }
 
-    // Rails
     ctx.lineCap = 'round';
     for (const rail of this.rails) {
+      if (Math.max(rail.ay, rail.by) < viewTop || Math.min(rail.ay, rail.by) > viewBot) continue;
       ctx.strokeStyle = rail.color;
       ctx.lineWidth = rail.thickness * 2;
       ctx.beginPath();
@@ -522,8 +531,8 @@ export class MarbleRaceSim implements Simulation {
       ctx.stroke();
     }
 
-    // Spinners
     for (const spn of this.spinners) {
+      if (spn.y + spn.length < viewTop || spn.y - spn.length > viewBot) continue;
       ctx.save();
       ctx.strokeStyle = spn.color;
       ctx.lineWidth = spn.thickness * 2;
@@ -542,12 +551,16 @@ export class MarbleRaceSim implements Simulation {
       ctx.restore();
     }
 
-    // Bumpers
     for (const b of this.bumpers) {
+      if (b.y + b.radius < viewTop || b.y - b.radius > viewBot) continue;
       ctx.save();
-      if (b.flash > 0.05) {
-        ctx.shadowColor = b.color;
-        ctx.shadowBlur = 24 * b.flash;
+      if (b.flash > 0.1) {
+        ctx.globalAlpha = 0.28 * b.flash;
+        ctx.fillStyle = b.color;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
       }
       ctx.fillStyle = b.flash > 0.25 ? '#ffffff' : b.color;
       ctx.beginPath();
@@ -559,15 +572,15 @@ export class MarbleRaceSim implements Simulation {
       ctx.restore();
     }
 
-    // Marbles
     const showLabels = this.config.showLabels !== false;
     for (const m of this.marbles) {
       if (m.trail.length > 1) {
         ctx.save();
+        ctx.strokeStyle = m.color;
+        ctx.lineCap = 'round';
         for (let i = 1; i < m.trail.length; i++) {
           const t = i / m.trail.length;
           ctx.globalAlpha = t * 0.32;
-          ctx.strokeStyle = m.color;
           ctx.lineWidth = Math.max(2, m.radius * 1.1 * t);
           ctx.beginPath();
           ctx.moveTo(m.trail[i - 1].x, m.trail[i - 1].y);
@@ -582,7 +595,6 @@ export class MarbleRaceSim implements Simulation {
       ctx.beginPath();
       ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.lineWidth = 2.5;
       ctx.strokeStyle = 'rgba(255,255,255,0.85)';
       ctx.stroke();
@@ -599,9 +611,8 @@ export class MarbleRaceSim implements Simulation {
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
-    ctx.restore(); // end camera transform
+    ctx.restore();
 
-    // Screen-space HUD: Title & Live Top-3 Standings
     const standings = [...this.marbles].sort((a, b) => {
       if (a.finished && b.finished) return a.finishRank - b.finishRank;
       if (a.finished) return -1;
@@ -622,7 +633,6 @@ export class MarbleRaceSim implements Simulation {
       this.finishedCount > 0 ? `WINNER: MARBLE #${standings[0].id}` : `RACE PROGRESS: ${leadProgress}%`
     );
 
-    // Compact Top-3 standings card in bottom-left safe zone
     ctx.save();
     drawRoundRectPath(ctx, 108, 1405, 290, 160, 20);
     ctx.fillStyle = 'rgba(6, 8, 20, 0.72)';

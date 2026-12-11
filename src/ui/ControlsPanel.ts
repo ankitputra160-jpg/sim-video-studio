@@ -12,11 +12,16 @@ export class ControlsPanel {
   private simSelectorEl: HTMLElement;
   private seedInputEl: HTMLInputElement;
   private dynamicFieldsEl: HTMLElement;
+  private autoHintEl: HTMLElement;
   private activeCategory: 'all' | 'physics' | 'visual' | 'sim' = 'all';
 
   private currentSimId: string;
   private currentConfig: SimConfig;
   private callbacks: ControlsPanelCallbacks;
+
+  private simCardsAbort: AbortController | null = null;
+  private fieldsAbort: AbortController | null = null;
+  private debounceTimer: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -30,12 +35,14 @@ export class ControlsPanel {
 
     container.innerHTML = '';
 
+    const plugins = listSimPlugins();
+
     // 1. Game Selector Card
     const simCard = document.createElement('section');
     simCard.className = 'card';
     simCard.innerHTML = `
       <div class="card-title-row">
-        <span class="card-title">1. Simulation Mode (${listSimPlugins().length} Games)</span>
+        <span class="card-title">1. Simulation Mode (${plugins.length} Games)</span>
         <button type="button" class="btn btn-pink btn-sm" data-action="randomize-all">🎲 Randomize All</button>
       </div>
       <div class="sim-grid" data-role="sim-grid"></div>
@@ -61,20 +68,23 @@ export class ControlsPanel {
         </label>
         <button type="button" class="btn" data-action="new-seed">🎲 New Seed</button>
       </div>
-      <div class="tab-bar" style="margin-bottom: 14px; grid-template-columns: repeat(4, 1fr);" data-role="cat-tabs">
+      <div class="tab-bar" style="margin-bottom: 10px; grid-template-columns: repeat(4, 1fr);" data-role="cat-tabs">
         <button type="button" class="tab-btn active" data-cat="all">All</button>
         <button type="button" class="tab-btn" data-cat="visual">Style</button>
         <button type="button" class="tab-btn" data-cat="physics">Physics</button>
         <button type="button" class="tab-btn" data-cat="sim">Mode</button>
       </div>
+      <div data-role="auto-duration-badge" style="margin-bottom: 12px; font-size: 12px; padding: 7px 10px; border-radius: 9px; background: rgba(0, 245, 212, 0.08); border: 1px solid rgba(0, 245, 212, 0.25); color: var(--accent); font-weight: 700;"></div>
       <div class="params-grid" data-role="dynamic-fields"></div>
     `;
     container.appendChild(paramsCard);
 
     this.seedInputEl = paramsCard.querySelector('[data-role="seed-input"]')!;
     this.dynamicFieldsEl = paramsCard.querySelector('[data-role="dynamic-fields"]')!;
+    this.autoHintEl = paramsCard.querySelector('[data-role="auto-duration-badge"]')!;
 
     this.seedInputEl.addEventListener('change', () => {
+      this.clearDebounce();
       const parsed = Math.max(1, Math.floor(Number(this.seedInputEl.value) || 1));
       this.currentConfig = { ...this.currentConfig, seed: parsed };
       this.seedInputEl.value = String(parsed);
@@ -97,27 +107,74 @@ export class ControlsPanel {
 
     this.renderSimCards();
     this.syncSeedInput();
+    this.updateAutoDurationBadge();
     this.renderFields();
   }
 
   update(simId: string, config: SimConfig): void {
+    this.clearDebounce();
     this.currentSimId = simId;
     this.currentConfig = { ...config };
     this.renderSimCards();
     this.syncSeedInput();
+    this.updateAutoDurationBadge();
     this.renderFields();
+  }
+
+  private clearDebounce(): void {
+    if (this.debounceTimer !== null) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+  }
+
+  private scheduleDebouncedChange(): void {
+    this.clearDebounce();
+    this.debounceTimer = window.setTimeout(() => {
+      this.debounceTimer = null;
+      this.callbacks.onConfigChange({ ...this.currentConfig });
+    }, 90);
+  }
+
+  private flushChangeNow(): void {
+    this.clearDebounce();
+    this.callbacks.onConfigChange({ ...this.currentConfig });
   }
 
   private syncSeedInput(): void {
     this.seedInputEl.value = String(this.currentConfig.seed);
   }
 
+  private updateAutoDurationBadge(): void {
+    const autoOn = this.currentConfig.autoDuration !== false;
+    if (autoOn) {
+      const cap = Math.round(Number(this.currentConfig.maxDuration ?? 45));
+      this.autoHintEl.style.display = 'block';
+      this.autoHintEl.textContent = `⚡ Auto Duration ON — Video ends automatically on game finale (cap ${cap}s)`;
+    } else {
+      this.autoHintEl.style.display = 'none';
+    }
+  }
+
   private renderSimCards(): void {
+    const existing = this.simSelectorEl.querySelectorAll<HTMLButtonElement>('[data-sim-id]');
+    if (existing.length > 0) {
+      existing.forEach((btn) => {
+        btn.classList.toggle('selected', btn.dataset.simId === this.currentSimId);
+      });
+      return;
+    }
+
+    this.simCardsAbort?.abort();
+    this.simCardsAbort = new AbortController();
+    const { signal } = this.simCardsAbort;
+
     const plugins = listSimPlugins();
     this.simSelectorEl.innerHTML = '';
     for (const plugin of plugins) {
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.dataset.simId = plugin.id;
       btn.className = `sim-card${plugin.id === this.currentSimId ? ' selected' : ''}`;
       btn.innerHTML = `
         <div class="sim-card-head">
@@ -126,17 +183,32 @@ export class ControlsPanel {
         </div>
         <div class="sim-card-desc">${plugin.tagline}</div>
       `;
-      btn.addEventListener('click', () => {
-        if (plugin.id !== this.currentSimId) {
-          this.callbacks.onSelectSim(plugin.id);
-        }
-      });
+      btn.addEventListener(
+        'click',
+        () => {
+          if (plugin.id !== this.currentSimId) {
+            this.clearDebounce();
+            this.callbacks.onSelectSim(plugin.id);
+          }
+        },
+        { signal }
+      );
       this.simSelectorEl.appendChild(btn);
     }
   }
 
   private renderFields(): void {
-    const schema = getSchemaForPlugin(this.currentSimId);
+    this.fieldsAbort?.abort();
+    this.fieldsAbort = new AbortController();
+    const { signal } = this.fieldsAbort;
+
+    const autoOn = this.currentConfig.autoDuration !== false;
+    const schema = getSchemaForPlugin(this.currentSimId).filter((f) => {
+      if (autoOn && f.key === 'duration') return false;
+      if (!autoOn && f.key === 'maxDuration') return false;
+      return true;
+    });
+
     const filtered =
       this.activeCategory === 'all'
         ? schema
@@ -144,11 +216,11 @@ export class ControlsPanel {
 
     this.dynamicFieldsEl.innerHTML = '';
     for (const field of filtered) {
-      this.dynamicFieldsEl.appendChild(this.createFieldElement(field));
+      this.dynamicFieldsEl.appendChild(this.createFieldElement(field, signal));
     }
   }
 
-  private createFieldElement(field: ParamSchemaField): HTMLElement {
+  private createFieldElement(field: ParamSchemaField, signal: AbortSignal): HTMLElement {
     const wrap = document.createElement('div');
     wrap.className = 'field';
     const rawVal = this.currentConfig[field.key];
@@ -167,17 +239,39 @@ export class ControlsPanel {
 
       const input = document.createElement('input');
       input.type = 'range';
+      input.dataset.fieldKey = field.key;
       input.min = String(field.min ?? 0);
       input.max = String(field.max ?? 100);
       input.step = String(field.step ?? 1);
       input.value = String(numVal);
 
-      input.addEventListener('input', () => {
-        const val = Number(input.value);
-        valSpan.textContent = `${val}${unit}`;
-        this.currentConfig = { ...this.currentConfig, [field.key]: val };
-        this.callbacks.onConfigChange({ ...this.currentConfig });
-      });
+      input.addEventListener(
+        'input',
+        () => {
+          const val = Number(input.value);
+          valSpan.textContent = `${val}${unit}`;
+          this.currentConfig = { ...this.currentConfig, [field.key]: val };
+          if (field.key === 'maxDuration') {
+            this.updateAutoDurationBadge();
+          }
+          this.scheduleDebouncedChange();
+        },
+        { signal }
+      );
+
+      input.addEventListener(
+        'change',
+        () => {
+          const val = Number(input.value);
+          valSpan.textContent = `${val}${unit}`;
+          this.currentConfig = { ...this.currentConfig, [field.key]: val };
+          if (field.key === 'maxDuration') {
+            this.updateAutoDurationBadge();
+          }
+          this.flushChangeNow();
+        },
+        { signal }
+      );
 
       wrap.append(header, input);
       return wrap;
@@ -190,6 +284,7 @@ export class ControlsPanel {
 
       const select = document.createElement('select');
       select.className = 'select-input';
+      select.dataset.fieldKey = field.key;
       for (const opt of field.options ?? []) {
         const optEl = document.createElement('option');
         optEl.value = opt.value;
@@ -198,10 +293,14 @@ export class ControlsPanel {
         select.appendChild(optEl);
       }
 
-      select.addEventListener('change', () => {
-        this.currentConfig = { ...this.currentConfig, [field.key]: select.value };
-        this.callbacks.onConfigChange({ ...this.currentConfig });
-      });
+      select.addEventListener(
+        'change',
+        () => {
+          this.currentConfig = { ...this.currentConfig, [field.key]: select.value };
+          this.flushChangeNow();
+        },
+        { signal }
+      );
 
       wrap.append(header, select);
       return wrap;
@@ -213,20 +312,27 @@ export class ControlsPanel {
       row.innerHTML = `
         <span style="font-size:13px;font-weight:600;">${field.label}</span>
         <span class="switch">
-          <input type="checkbox" ${rawVal ? 'checked' : ''} />
+          <input type="checkbox" data-field-key="${field.key}" ${rawVal ? 'checked' : ''} />
           <span class="switch-slider"></span>
         </span>
       `;
       const checkbox = row.querySelector('input')!;
-      checkbox.addEventListener('change', () => {
-        this.currentConfig = { ...this.currentConfig, [field.key]: checkbox.checked };
-        this.callbacks.onConfigChange({ ...this.currentConfig });
-      });
+      checkbox.addEventListener(
+        'change',
+        () => {
+          this.currentConfig = { ...this.currentConfig, [field.key]: checkbox.checked };
+          if (field.key === 'autoDuration') {
+            this.updateAutoDurationBadge();
+            this.renderFields();
+          }
+          this.flushChangeNow();
+        },
+        { signal }
+      );
       wrap.appendChild(row);
       return wrap;
     }
 
-    // Text field
     const header = document.createElement('div');
     header.className = 'field-header';
     header.innerHTML = `<span>${field.label}</span>`;
@@ -234,13 +340,27 @@ export class ControlsPanel {
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'text-input';
+    input.dataset.fieldKey = field.key;
     input.value = String(rawVal ?? '');
     if (field.placeholder) input.placeholder = field.placeholder;
 
-    input.addEventListener('input', () => {
-      this.currentConfig = { ...this.currentConfig, [field.key]: input.value };
-      this.callbacks.onConfigChange({ ...this.currentConfig });
-    });
+    input.addEventListener(
+      'input',
+      () => {
+        this.currentConfig = { ...this.currentConfig, [field.key]: input.value };
+        this.scheduleDebouncedChange();
+      },
+      { signal }
+    );
+
+    input.addEventListener(
+      'change',
+      () => {
+        this.currentConfig = { ...this.currentConfig, [field.key]: input.value };
+        this.flushChangeNow();
+      },
+      { signal }
+    );
 
     wrap.append(header, input);
     return wrap;

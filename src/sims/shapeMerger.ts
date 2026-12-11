@@ -1,7 +1,8 @@
 import { getPalette, type ColorPalette } from '../engine/palettes';
-import { clamp, lerp, resolveCircleCircle } from '../engine/physics';
+import { clamp, lerp, resolveCircleCircle, SpatialHashGrid } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -50,6 +51,7 @@ export class ShapeMergerSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private grid = new SpatialHashGrid<MergeOrb>(150);
 
   private orbs: MergeOrb[] = [];
   private shockwaves: Shockwave[] = [];
@@ -69,6 +71,10 @@ export class ShapeMergerSim implements Simulation {
   private comboTimer = 0;
   private highestTier = 0;
   private noteStep = 0;
+  private elapsed = 0;
+  private overflowCount = 0;
+  private finaleReached = false;
+  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
@@ -92,8 +98,11 @@ export class ShapeMergerSim implements Simulation {
     this.comboTimer = 0;
     this.highestTier = 0;
     this.noteStep = 0;
+    this.elapsed = 0;
+    this.overflowCount = 0;
+    this.finaleReached = false;
+    this.outroTimer = 0;
 
-    // Seed a few starter orbs at the bottom for instant action
     const starterCount = clamp(Math.round(Number(config.ballCount ?? 4)), 0, 8);
     const left = 540 - this.boxWidth * 0.5 + 60;
     const right = 540 + this.boxWidth * 0.5 - 60;
@@ -116,6 +125,10 @@ export class ShapeMergerSim implements Simulation {
     }
   }
 
+  isFinished(): boolean {
+    return this.finaleReached && this.outroTimer >= 1.2;
+  }
+
   private getTierColor(tier: number): string {
     return this.palette.colors[tier % this.palette.colors.length];
   }
@@ -136,6 +149,11 @@ export class ShapeMergerSim implements Simulation {
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
+    this.elapsed += dt;
+    if (this.finaleReached) {
+      this.outroTimer += dt;
+    }
+
     const speedMult = clamp(this.config.speed, 0.3, 2.5);
     const gravity = Math.max(300, this.config.gravity * 1350);
     const restitution = clamp(this.config.bounce, 0.15, 0.9);
@@ -149,10 +167,9 @@ export class ShapeMergerSim implements Simulation {
       if (this.comboTimer <= 0) this.combo = 0;
     }
 
-    // Smoothly glide dropper toward target X and release pieces
     this.dropperX = lerp(this.dropperX, this.targetDropX, clamp(dt * 8 * speedMult, 0, 1));
     this.dropCooldown -= dt;
-    if (this.dropCooldown <= 0) {
+    if (!this.finaleReached && this.dropCooldown <= 0) {
       const r = TIER_RADII[this.nextTier];
       const spawnX = clamp(this.dropperX, leftWall + r + 8, rightWall - r - 8);
       this.orbs.push({
@@ -181,7 +198,6 @@ export class ShapeMergerSim implements Simulation {
       this.dropCooldown = 1 / dropRate;
     }
 
-    // Integrate orbs
     for (const o of this.orbs) {
       o.mergedThisStep = false;
       o.spawnAnim = Math.min(1, o.spawnAnim + dt * 5);
@@ -209,125 +225,130 @@ export class ShapeMergerSim implements Simulation {
       }
     }
 
-    // Collisions & merging
     const newOrbs: MergeOrb[] = [];
     const removeIds = new Set<number>();
 
-    for (let i = 0; i < this.orbs.length; i++) {
-      const a = this.orbs[i];
-      if (removeIds.has(a.id) || a.mergedThisStep) continue;
-
-      for (let j = i + 1; j < this.orbs.length; j++) {
-        const b = this.orbs[j];
-        if (removeIds.has(b.id) || b.mergedThisStep) continue;
-
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const minDist = a.radius + b.radius;
-        if (dx * dx + dy * dy >= minDist * minDist) continue;
-
-        if (a.tier === b.tier && a.tier < this.maxTier - 1) {
-          // Merge into next tier!
-          a.mergedThisStep = true;
-          b.mergedThisStep = true;
-          removeIds.add(a.id);
-          removeIds.add(b.id);
-
-          const nextT = a.tier + 1;
-          const newR = TIER_RADII[nextT];
-          const mx = clamp((a.x + b.x) * 0.5, leftWall + newR + 4, rightWall - newR - 4);
-          const my = Math.min(BOX_BOTTOM - newR, (a.y + b.y) * 0.5);
-          const color = this.getTierColor(nextT);
-
-          newOrbs.push({
-            id: this.nextId++,
-            tier: nextT,
-            x: mx,
-            y: my,
-            vx: (a.vx + b.vx) * 0.35,
-            vy: -135,
-            radius: newR,
-            angle: 0,
-            angVel: this.rng.range(-2, 2),
-            spawnAnim: 0.25,
-            mergedThisStep: false,
-          });
-
-          // Gentle outward pop wave on nearby orbs
-          for (const other of this.orbs) {
-            if (other.id === a.id || other.id === b.id) continue;
-            const odx = other.x - mx;
-            const ody = other.y - my;
-            const od = Math.hypot(odx, ody);
-            if (od > 1 && od < newR * 3.2) {
-              const push = (1 - od / (newR * 3.2)) * 220;
-              other.vx += (odx / od) * push;
-              other.vy += (ody / od) * push - 60;
-            }
-          }
-
-          this.combo++;
-          this.comboTimer = 1.25;
-          this.noteStep = this.combo > 1 ? this.noteStep + 1 : nextT + 1;
-          this.highestTier = Math.max(this.highestTier, nextT);
-
-          const pts = TIER_POINTS[nextT] * Math.max(1, this.combo);
-          this.score += pts;
-
-          this.shockwaves.push({
-            x: mx,
-            y: my,
-            radius: newR * 0.6,
-            maxRadius: newR * 2.5,
-            color,
-            alpha: 0.9,
-          });
-
-          spawnParticles(
-            this.particles,
-            mx,
-            my,
-            color,
-            18 + nextT * 3,
-            () => this.rng.next(),
-            130,
-            450,
-            3,
-            8,
-            0.55
-          );
-
-          this.labels.push({
-            x: mx,
-            y: my - newR * 0.4,
-            vy: -95,
-            text: this.combo > 1 ? `+${pts} (${this.combo}x!)` : `+${pts}`,
-            color,
-            size: this.combo > 1 ? 40 : 32,
-            life: 0.9,
-            maxLife: 0.9,
-          });
-
-          audioTrigger({
-            type: this.combo >= 2 ? 'combo' : 'merge',
-            intensity: clamp(0.45 + nextT * 0.08, 0.4, 1),
-            noteIndex: this.noteStep,
-            pan: clamp((mx - 540) / 420, -0.85, 0.85),
-          });
-          break;
-        } else {
-          resolveCircleCircle(a, b, restitution);
-        }
+    this.grid.forEachPair(this.orbs, (a, b) => {
+      if (removeIds.has(a.id) || removeIds.has(b.id) || a.mergedThisStep || b.mergedThisStep) {
+        return;
       }
-    }
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const minDist = a.radius + b.radius;
+      if (dx * dx + dy * dy >= minDist * minDist) return;
+
+      if (a.tier === b.tier && a.tier < this.maxTier - 1) {
+        a.mergedThisStep = true;
+        b.mergedThisStep = true;
+        removeIds.add(a.id);
+        removeIds.add(b.id);
+
+        const nextT = a.tier + 1;
+        const newR = TIER_RADII[nextT];
+        const mx = clamp((a.x + b.x) * 0.5, leftWall + newR + 4, rightWall - newR - 4);
+        const my = Math.min(BOX_BOTTOM - newR, (a.y + b.y) * 0.5);
+        const color = this.getTierColor(nextT);
+
+        newOrbs.push({
+          id: this.nextId++,
+          tier: nextT,
+          x: mx,
+          y: my,
+          vx: (a.vx + b.vx) * 0.35,
+          vy: -135,
+          radius: newR,
+          angle: 0,
+          angVel: this.rng.range(-2, 2),
+          spawnAnim: 0.25,
+          mergedThisStep: false,
+        });
+
+        for (const other of this.orbs) {
+          if (other.id === a.id || other.id === b.id) continue;
+          const odx = other.x - mx;
+          const ody = other.y - my;
+          const od = Math.hypot(odx, ody);
+          if (od > 1 && od < newR * 3.2) {
+            const push = (1 - od / (newR * 3.2)) * 220;
+            other.vx += (odx / od) * push;
+            other.vy += (ody / od) * push - 60;
+          }
+        }
+
+        this.combo++;
+        this.comboTimer = 1.25;
+        this.noteStep = this.combo > 1 ? this.noteStep + 1 : nextT + 1;
+        this.highestTier = Math.max(this.highestTier, nextT);
+
+        const pts = TIER_POINTS[nextT] * Math.max(1, this.combo);
+        this.score += pts;
+
+        this.shockwaves.push({
+          x: mx,
+          y: my,
+          radius: newR * 0.6,
+          maxRadius: newR * 2.5,
+          color,
+          alpha: 0.9,
+        });
+
+        spawnParticles(
+          this.particles,
+          mx,
+          my,
+          color,
+          14 + nextT * 2,
+          () => this.rng.next(),
+          130,
+          450,
+          3,
+          8,
+          0.55
+        );
+
+        this.labels.push({
+          x: mx,
+          y: my - newR * 0.4,
+          vy: -95,
+          text: this.combo > 1 ? `+${pts} (${this.combo}x!)` : `+${pts}`,
+          color,
+          size: this.combo > 1 ? 40 : 32,
+          life: 0.9,
+          maxLife: 0.9,
+        });
+
+        audioTrigger({
+          type: this.combo >= 2 ? 'combo' : 'merge',
+          intensity: clamp(0.45 + nextT * 0.08, 0.4, 1),
+          noteIndex: this.noteStep,
+          pan: clamp((mx - 540) / 420, -0.85, 0.85),
+        });
+
+        if (nextT >= this.maxTier - 1 && !this.finaleReached) {
+          this.finaleReached = true;
+          this.labels.push({
+            x: 540,
+            y: 780,
+            vy: -35,
+            text: 'MAX TIER UNLOCKED!',
+            color: this.palette.accent,
+            size: 54,
+            life: 1.8,
+            maxLife: 1.8,
+          });
+          audioTrigger({ type: 'win', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
+        }
+      } else {
+        resolveCircleCircle(a, b, restitution);
+      }
+    });
 
     if (removeIds.size > 0 || newOrbs.length > 0) {
       this.orbs = this.orbs.filter((o) => !removeIds.has(o.id)).concat(newOrbs);
     }
 
-    // Overflow pressure-release pop if container stacks too high (keeps loop satisfying!)
-    const overflowing = this.orbs.filter((o) => o.y < BOX_TOP + 30 && Math.abs(o.vy) < 90);
-    if (overflowing.length >= 2 || this.orbs.length > 42) {
+    const overflowing = this.orbs.filter((o) => o.y < BOX_TOP + 35 && Math.abs(o.vy) < 90);
+    if (!this.finaleReached && (overflowing.length >= 2 || this.orbs.length > 40)) {
       const purged = this.orbs.filter((o) => o.tier <= 1).slice(0, 6);
       if (purged.length > 0) {
         const purgeSet = new Set(purged.map((p) => p.id));
@@ -337,7 +358,7 @@ export class ShapeMergerSim implements Simulation {
             p.x,
             p.y,
             this.getTierColor(p.tier),
-            10,
+            8,
             () => this.rng.next(),
             140,
             380,
@@ -347,6 +368,7 @@ export class ShapeMergerSim implements Simulation {
           );
         }
         this.orbs = this.orbs.filter((o) => !purgeSet.has(o.id));
+        this.overflowCount++;
         this.labels.push({
           x: 540,
           y: BOX_TOP + 90,
@@ -361,12 +383,31 @@ export class ShapeMergerSim implements Simulation {
       }
     }
 
-    // Update shockwaves
+    // Also end cleanly after sustained run / overflow finale
+    if (!this.finaleReached && (this.overflowCount >= 2 || (this.elapsed >= 18 && this.highestTier >= 5))) {
+      this.finaleReached = true;
+      this.labels.push({
+        x: 540,
+        y: 800,
+        vy: -35,
+        text: `FINAL SCORE: ${this.score.toLocaleString()}!`,
+        color: this.palette.accent,
+        size: 50,
+        life: 1.6,
+        maxLife: 1.6,
+      });
+      audioTrigger({ type: 'win', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
+    }
+
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       const sw = this.shockwaves[i];
       sw.radius = lerp(sw.radius, sw.maxRadius, clamp(dt * 9, 0, 1));
       sw.alpha -= dt * 2.4;
-      if (sw.alpha <= 0) this.shockwaves.splice(i, 1);
+      if (sw.alpha <= 0) {
+        const last = this.shockwaves.length - 1;
+        if (i !== last) this.shockwaves[i] = this.shockwaves[last];
+        this.shockwaves.pop();
+      }
     }
 
     stepParticles(this.particles, dt, gravity * 0.25);
@@ -404,22 +445,17 @@ export class ShapeMergerSim implements Simulation {
     const color = this.getTierColor(tier);
     const r = radius * scale;
 
+    drawGlowCircle(ctx, x, y, r, color, 1.28, 0.18);
+
     ctx.save();
     ctx.translate(x, y);
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 14 + tier * 2;
 
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.shadowBlur = 0;
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Inner geometric emblem representing tier
     ctx.save();
     ctx.rotate(angle);
     ctx.fillStyle = 'rgba(10, 12, 24, 0.42)';
@@ -446,7 +482,6 @@ export class ShapeMergerSim implements Simulation {
     }
     ctx.restore();
 
-    // Gloss highlight
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
     ctx.beginPath();
     ctx.arc(-r * 0.3, -r * 0.3, r * 0.22, 0, Math.PI * 2);
@@ -466,13 +501,11 @@ export class ShapeMergerSim implements Simulation {
     const leftWall = 540 - this.boxWidth * 0.5;
     const rightWall = 540 + this.boxWidth * 0.5;
 
-    // Glass container backdrop
     ctx.save();
     drawRoundRectPath(ctx, leftWall, BOX_TOP, this.boxWidth, BOX_BOTTOM - BOX_TOP, 28);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
     ctx.fill();
 
-    // Open-top glass U-shape wall stroke
     ctx.strokeStyle = this.palette.border;
     ctx.lineWidth = 8;
     ctx.lineCap = 'round';
@@ -486,7 +519,6 @@ export class ShapeMergerSim implements Simulation {
     ctx.lineTo(rightWall, BOX_TOP);
     ctx.stroke();
 
-    // Top overflow warning dashed line
     ctx.setLineDash([14, 14]);
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.lineWidth = 3;
@@ -497,23 +529,23 @@ export class ShapeMergerSim implements Simulation {
     ctx.setLineDash([]);
     ctx.restore();
 
-    // Dropper aim guide line + next piece preview
-    const nextR = TIER_RADII[this.nextTier];
-    const dropX = clamp(this.dropperX, leftWall + nextR + 8, rightWall - nextR - 8);
-    ctx.save();
-    ctx.setLineDash([8, 10]);
-    ctx.strokeStyle = `${this.getTierColor(this.nextTier)}55`;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(dropX, DROPPER_Y + nextR);
-    ctx.lineTo(dropX, BOX_BOTTOM - 20);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
+    if (!this.finaleReached) {
+      const nextR = TIER_RADII[this.nextTier];
+      const dropX = clamp(this.dropperX, leftWall + nextR + 8, rightWall - nextR - 8);
+      ctx.save();
+      ctx.setLineDash([8, 10]);
+      ctx.strokeStyle = `${this.getTierColor(this.nextTier)}55`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(dropX, DROPPER_Y + nextR);
+      ctx.lineTo(dropX, BOX_BOTTOM - 20);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
 
-    this.drawOrb(ctx, dropX, DROPPER_Y, nextR, this.nextTier, 0, 1);
+      this.drawOrb(ctx, dropX, DROPPER_Y, nextR, this.nextTier, 0, 1);
+    }
 
-    // Shockwaves
     for (const sw of this.shockwaves) {
       ctx.save();
       ctx.globalAlpha = clamp(sw.alpha, 0, 1);
@@ -525,7 +557,6 @@ export class ShapeMergerSim implements Simulation {
       ctx.restore();
     }
 
-    // Orbs in container
     for (const o of this.orbs) {
       const popScale = o.spawnAnim < 1 ? 0.5 + 0.5 * Math.sin((o.spawnAnim * Math.PI) / 2) : 1;
       this.drawOrb(ctx, o.x, o.y, o.radius, o.tier, o.angle, popScale);
@@ -534,7 +565,6 @@ export class ShapeMergerSim implements Simulation {
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
 
-    // Evolution ladder strip above dropper
     ctx.save();
     const ladderCount = Math.min(this.maxTier, 9);
     const ladderStep = 56;
