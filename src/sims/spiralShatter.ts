@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, resolveCircleSegment } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  CameraFX,
   drawGlowCircle,
   drawStudioBackground,
   drawTitleBanner,
@@ -46,6 +47,7 @@ export class SpiralShatterSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private fx = new CameraFX();
 
   private segments: SpiralSegment[] = [];
   private orbs: SpiralOrb[] = [];
@@ -63,6 +65,7 @@ export class SpiralShatterSim implements Simulation {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
     this.palette = getPalette(config.palette);
+    this.fx.reset();
     this.segments = [];
     this.orbs = [];
     this.particles = [];
@@ -74,8 +77,8 @@ export class SpiralShatterSim implements Simulation {
     this.won = false;
     this.outroTimer = 0;
 
-    const turns = clamp(Number(config.spiralTurns ?? 3.8), 2.0, 5.5);
-    const segHp = clamp(Math.round(Number(config.segmentHealth ?? 1)), 1, 3);
+    const turns = clamp(Number(config.spiralTurns ?? 3.8), 2.0, 8.0);
+    const segHp = clamp(Math.round(Number(config.segmentHealth ?? 1)), 1, 4);
     const segCount = Math.round(turns * 16);
     const minR = 95;
     const maxR = 445;
@@ -101,8 +104,8 @@ export class SpiralShatterSim implements Simulation {
       });
     }
 
-    const count = clamp(Math.round(Number(config.ballCount ?? 2)), 1, 6);
-    const orbRadius = clamp(Number(config.carveRadius ?? 18), 12, 28);
+    const count = clamp(Math.round(Number(config.ballCount ?? 2)), 1, 12);
+    const orbRadius = clamp(Number(config.carveRadius ?? 18), 10, 30);
     const speed = 410 * clamp(config.speed, 0.35, 2.5);
 
     for (let i = 0; i < count; i++) {
@@ -122,27 +125,28 @@ export class SpiralShatterSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.won && this.outroTimer >= 1.2;
+    return this.won && this.outroTimer >= 1.25;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
     if (this.won) {
       this.outroTimer += dt;
     }
+    const effDt = this.fx.step(dt, () => this.rng.next());
     const speedMult = clamp(this.config.speed, 0.35, 2.5);
     const rotSpeed = clamp(Number(this.config.rotSpeed ?? 0.9), 0.1, 2.5) * speedMult;
     const gravity = this.config.gravity * 650;
     const restitution = clamp(this.config.bounce, 0.65, 1.12);
 
     this.pulse = Math.max(0, this.pulse - dt * 3.5);
-    this.rotAngle += rotSpeed * dt;
+    this.rotAngle += rotSpeed * effDt;
 
     for (const seg of this.segments) {
       seg.flash = Math.max(0, seg.flash - dt * 4);
     }
 
     for (const orb of this.orbs) {
-      orb.vy += gravity * dt;
+      orb.vy += gravity * effDt;
       const curSp = Math.hypot(orb.vx, orb.vy);
       const minSp = 330 * speedMult;
       const maxSp = 1150 * speedMult;
@@ -154,8 +158,8 @@ export class SpiralShatterSim implements Simulation {
         orb.vy = (orb.vy / curSp) * maxSp;
       }
 
-      orb.x += orb.vx * dt;
-      orb.y += orb.vy * dt;
+      orb.x += orb.vx * effDt;
+      orb.y += orb.vy * effDt;
 
       const pan = clamp((orb.x - CX) / 450, -0.85, 0.85);
 
@@ -179,12 +183,13 @@ export class SpiralShatterSim implements Simulation {
             seg.broken = true;
             this.brokenCount++;
             this.pulse = Math.max(this.pulse, 0.45);
+            this.fx.addShake(4);
             spawnParticles(
               this.particles,
               mx,
               my,
               seg.color,
-              7,
+              6,
               () => this.rng.next(),
               120,
               360,
@@ -215,7 +220,6 @@ export class SpiralShatterSim implements Simulation {
       const dx = orb.x - CX;
       const dy = orb.y - CY;
       const dist = Math.hypot(dx, dy);
-      // If orb carved out to the final outer barrier, shatter remaining spiral in a finale wave!
       if (!this.won && dist >= 445 && this.brokenCount >= Math.floor(this.segments.length * 0.3)) {
         for (const rem of this.segments) {
           if (!rem.broken) {
@@ -245,6 +249,8 @@ export class SpiralShatterSim implements Simulation {
 
     if (this.brokenCount >= this.segments.length && !this.won) {
       this.won = true;
+      this.fx.addShake(15);
+      this.fx.triggerSlowMo(0.6, 0.42);
       this.labels.push({
         x: CX,
         y: CY,
@@ -258,7 +264,7 @@ export class SpiralShatterSim implements Simulation {
       audioTrigger({ type: 'win', profile: 'spiral', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
     }
 
-    stepParticles(this.particles, dt, gravity * 0.3);
+    stepParticles(this.particles, effDt, gravity * 0.3);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -269,6 +275,9 @@ export class SpiralShatterSim implements Simulation {
     }
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
+
+    ctx.save();
+    this.fx.applyShake(ctx);
 
     ctx.save();
     ctx.strokeStyle = this.palette.border;
@@ -312,7 +321,7 @@ export class SpiralShatterSim implements Simulation {
         }
         ctx.restore();
       }
-      drawGlowCircle(ctx, orb.x, orb.y, orb.radius, orb.color, 1.5, 0.25);
+      drawGlowCircle(ctx, orb.x, orb.y, orb.radius, orb.color, 1.65, 0.85);
       ctx.save();
       ctx.fillStyle = 'rgba(255,255,255,0.72)';
       ctx.beginPath();
@@ -323,6 +332,7 @@ export class SpiralShatterSim implements Simulation {
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
+    ctx.restore();
 
     const pct = this.segments.length > 0 ? Math.round((this.brokenCount / this.segments.length) * 100) : 100;
     drawTitleBanner(

@@ -36,10 +36,6 @@ export class PhysicsRunner {
     this.frameCount = 0;
   }
 
-  /**
-   * Executes exactly one fixed frame (1/fps seconds) split into `subSteps` sub-steps.
-   * Used directly by the offline frame-by-frame MP4 exporter and deterministic tests.
-   */
   stepFrame(onSubStep: (subDt: number, subStepIndex: number, frameIndex: number) => void): number {
     const currentFrame = this.frameCount;
     for (let s = 0; s < this.subSteps; s++) {
@@ -49,10 +45,6 @@ export class PhysicsRunner {
     return currentFrame;
   }
 
-  /**
-   * Advances real-time preview by `elapsedSec` using fixed-timestep accumulation.
-   * Returns how many fixed frames were executed in this tick.
-   */
   advanceRealtime(
     elapsedSec: number,
     onSubStep: (subDt: number, subStepIndex: number, frameIndex: number) => void
@@ -71,12 +63,132 @@ export class PhysicsRunner {
 }
 
 /**
- * Lightweight spatial hash grid for fast O(N) broadphase circle collisions.
- * Reuses cell buckets across frames to keep GC pressure near zero.
+ * Zero-allocation flat Int32Array linked-list Spatial Hash Grid for O(N) broadphase
+ * collisions across up to thousands of balls at 60fps on mobile devices.
+ */
+export class FlatSpatialHash {
+  private readonly cellSize: number;
+  private readonly invCellSize: number;
+  private readonly gridCols: number;
+  private readonly gridRows: number;
+  private readonly heads: Int32Array;
+  private next: Int32Array;
+
+  constructor(worldWidth = 1080, worldHeight = 1920, cellSize = 48, initialCapacity = 256) {
+    this.cellSize = Math.max(12, cellSize);
+    this.invCellSize = 1 / this.cellSize;
+    this.gridCols = Math.ceil(worldWidth / this.cellSize) + 4;
+    this.gridRows = Math.ceil(worldHeight / this.cellSize) + 4;
+    this.heads = new Int32Array(this.gridCols * this.gridRows);
+    this.next = new Int32Array(initialCapacity);
+  }
+
+  private ensureCapacity(count: number): void {
+    if (this.next.length < count) {
+      this.next = new Int32Array(Math.max(count, this.next.length * 2));
+    }
+  }
+
+  /**
+   * Resolves all circle-circle pairs from flat Float32Arrays (zero heap allocations).
+   */
+  resolveFlatCircles(
+    count: number,
+    xs: Float32Array,
+    ys: Float32Array,
+    vxs: Float32Array,
+    vys: Float32Array,
+    radii: Float32Array,
+    restitution: number,
+    offsetY = 0
+  ): void {
+    if (count < 2) return;
+    this.ensureCapacity(count);
+    this.heads.fill(-1);
+
+    const cols = this.gridCols;
+    const rows = this.gridRows;
+    const inv = this.invCellSize;
+
+    // Insert each circle into its primary cell (and check 3x3 neighbor cells)
+    for (let i = 0; i < count; i++) {
+      const cx = clampInt(Math.floor(xs[i] * inv) + 2, 0, cols - 1);
+      const cy = clampInt(Math.floor((ys[i] - offsetY) * inv) + 2, 0, rows - 1);
+      const cell = cy * cols + cx;
+      this.next[i] = this.heads[cell];
+      this.heads[cell] = i;
+    }
+
+    for (let i = 0; i < count; i++) {
+      const ax = xs[i];
+      const ay = ys[i];
+      const ar = radii[i];
+      const cx = clampInt(Math.floor(ax * inv) + 2, 0, cols - 1);
+      const cy = clampInt(Math.floor((ay - offsetY) * inv) + 2, 0, rows - 1);
+
+      const minNx = cx > 0 ? cx - 1 : 0;
+      const maxNx = cx < cols - 1 ? cx + 1 : cols - 1;
+      const minNy = cy > 0 ? cy - 1 : 0;
+      const maxNy = cy < rows - 1 ? cy + 1 : rows - 1;
+
+      for (let ny = minNy; ny <= maxNy; ny++) {
+        const rowBase = ny * cols;
+        for (let nx = minNx; nx <= maxNx; nx++) {
+          let j = this.heads[rowBase + nx];
+          while (j !== -1) {
+            if (j > i) {
+              const bx = xs[j];
+              const by = ys[j];
+              const minDist = ar + radii[j];
+              const dx = bx - ax;
+              const dy = by - ay;
+              const distSq = dx * dx + dy * dy;
+              if (distSq < minDist * minDist) {
+                const dist = Math.sqrt(distSq);
+                let nrmX = 1;
+                let nrmY = 0;
+                if (dist > 1e-6) {
+                  nrmX = dx / dist;
+                  nrmY = dy / dist;
+                }
+                const overlap = (minDist - dist) * 0.5;
+                xs[i] -= nrmX * overlap;
+                ys[i] -= nrmY * overlap;
+                xs[j] += nrmX * overlap;
+                ys[j] += nrmY * overlap;
+
+                const rvx = vxs[j] - vxs[i];
+                const rvy = vys[j] - vys[i];
+                const velN = rvx * nrmX + rvy * nrmY;
+                if (velN < 0) {
+                  const imp = -(1 + restitution) * velN * 0.5;
+                  vxs[i] -= imp * nrmX;
+                  vys[i] -= imp * nrmY;
+                  vxs[j] += imp * nrmX;
+                  vys[j] += imp * nrmY;
+                }
+              }
+            }
+            j = this.next[j];
+          }
+        }
+      }
+    }
+  }
+}
+
+function clampInt(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+/**
+ * Lightweight spatial hash grid for object-based simulations (marbleRace, shapeMerger).
  */
 export class SpatialHashGrid<T extends { x: number; y: number; radius: number }> {
   private readonly cellSize: number;
   private readonly buckets = new Map<number, T[]>();
+  private readonly indexByItem = new Map<T, number>();
+  private readonly seen = new Set<number>();
 
   constructor(cellSize = 80) {
     this.cellSize = Math.max(16, cellSize);
@@ -86,57 +198,49 @@ export class SpatialHashGrid<T extends { x: number; y: number; radius: number }>
     return ((cx + 512) << 12) ^ (cy + 512);
   }
 
-  clear(): void {
+  forEachPair(items: readonly T[], onPair: (a: T, b: T) => void): void {
     for (const arr of this.buckets.values()) {
       arr.length = 0;
     }
-  }
+    this.indexByItem.clear();
+    this.seen.clear();
 
-  insert(item: T): void {
-    const minCx = Math.floor((item.x - item.radius) / this.cellSize);
-    const maxCx = Math.floor((item.x + item.radius) / this.cellSize);
-    const minCy = Math.floor((item.y - item.radius) / this.cellSize);
-    const maxCy = Math.floor((item.y + item.radius) / this.cellSize);
+    const inv = 1 / this.cellSize;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      this.indexByItem.set(item, i);
+      const minCx = Math.floor((item.x - item.radius) * inv);
+      const maxCx = Math.floor((item.x + item.radius) * inv);
+      const minCy = Math.floor((item.y - item.radius) * inv);
+      const maxCy = Math.floor((item.y + item.radius) * inv);
 
-    for (let cy = minCy; cy <= maxCy; cy++) {
-      for (let cx = minCx; cx <= maxCx; cx++) {
-        const key = this.hashCell(cx, cy);
-        let bucket = this.buckets.get(key);
-        if (!bucket) {
-          bucket = [];
-          this.buckets.set(key, bucket);
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const key = this.hashCell(cx, cy);
+          let bucket = this.buckets.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.buckets.set(key, bucket);
+          }
+          bucket.push(item);
         }
-        bucket.push(item);
       }
     }
-  }
 
-  /**
-   * Iterates over unique candidate pairs `(items[i], items[j])` with `i < j`.
-   */
-  forEachPair(items: readonly T[], onPair: (a: T, b: T) => void): void {
-    this.clear();
-    const indexByItem = new Map<T, number>();
-    for (let i = 0; i < items.length; i++) {
-      indexByItem.set(items[i], i);
-      this.insert(items[i]);
-    }
-
-    const seen = new Set<number>();
     for (const bucket of this.buckets.values()) {
       const len = bucket.length;
       if (len < 2) continue;
       for (let i = 0; i < len; i++) {
         const a = bucket[i];
-        const ia = indexByItem.get(a)!;
+        const ia = this.indexByItem.get(a)!;
         for (let j = i + 1; j < len; j++) {
           const b = bucket[j];
-          const ib = indexByItem.get(b)!;
+          const ib = this.indexByItem.get(b)!;
           const lo = ia < ib ? ia : ib;
           const hi = ia < ib ? ib : ia;
           const pairKey = (lo << 14) | hi;
-          if (seen.has(pairKey)) continue;
-          seen.add(pairKey);
+          if (this.seen.has(pairKey)) continue;
+          this.seen.add(pairKey);
           onPair(items[lo], items[hi]);
         }
       }
@@ -159,9 +263,6 @@ export function normalizeAngle(angle: number): number {
   return a;
 }
 
-/**
- * Checks whether `angle` lies inside a circular arc `[arcStart, arcStart + arcSpan]` (all radians).
- */
 export function isAngleInArc(angle: number, arcStart: number, arcSpan: number): boolean {
   const twoPi = Math.PI * 2;
   if (arcSpan >= twoPi) return true;
@@ -179,10 +280,6 @@ export interface PhysicsCircle {
   mass?: number;
 }
 
-/**
- * Resolves elastic circle-vs-circle collision with positional separation.
- * Returns normalized impact speed in [0, 1+] if a collision occurred, or 0 if not.
- */
 export function resolveCircleCircle(
   a: PhysicsCircle,
   b: PhysicsCircle,
@@ -234,9 +331,6 @@ export function resolveCircleCircle(
   return Math.abs(velAlongNormal);
 }
 
-/**
- * Finds the closest point on line segment AB to point P.
- */
 export function nearestPointOnSegment(
   px: number,
   py: number,
@@ -253,10 +347,6 @@ export function nearestPointOnSegment(
   return { x: ax + t * abx, y: ay + t * aby, t };
 }
 
-/**
- * Resolves collision between a dynamic circle and a static/kinematic capsule line segment.
- * Returns impact speed along the collision normal, or 0 if no collision.
- */
 export function resolveCircleSegment(
   circle: PhysicsCircle,
   ax: number,

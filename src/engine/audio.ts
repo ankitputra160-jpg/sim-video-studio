@@ -45,7 +45,7 @@ export const SCALE_LIST: MusicalScale[] = Object.values(MUSICAL_SCALES);
 
 const BG_STEP_INTERVAL = 0.25;
 const BG_ARP_PATTERN = [0, 2, 4, 3, 5, 4, 2, 1];
-const MAX_LIVE_VOICES = 10;
+const MAX_LIVE_VOICES = 12;
 const MIN_LIVE_TRIGGER_SPACING = 0.025; // 25ms throttle on mobile
 
 const noiseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>();

@@ -132,8 +132,8 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
       trailLength: 24,
     },
     extraSchema: [
-      { key: 'ringCount', label: 'Ring Count', type: 'range', category: 'sim', min: 4, max: 20, step: 1 },
-      { key: 'gapSize', label: 'Ring Gap Angle', type: 'range', category: 'sim', min: 25, max: 90, step: 1, unit: '°' },
+      { key: 'ringCount', label: 'Ring Count', type: 'range', category: 'sim', min: 4, max: 300, step: 2 },
+      { key: 'gapSize', label: 'Ring Gap Angle', type: 'range', category: 'sim', min: 20, max: 95, step: 1, unit: '°' },
       { key: 'growthRate', label: 'Growth Per Bounce', type: 'range', category: 'sim', min: 0, max: 0.05, step: 0.005 },
       { key: 'trailLength', label: 'Motion Trail Length', type: 'range', category: 'sim', min: 0, max: 45, step: 1 },
     ],
@@ -277,7 +277,7 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
       trailLength: 18,
     },
     extraSchema: [
-      { key: 'keyCount', label: 'Piano Keys', type: 'range', category: 'sim', min: 6, max: 14, step: 1 },
+      { key: 'keyCount', label: 'Piano Keys', type: 'range', category: 'sim', min: 6, max: 18, step: 1 },
       { key: 'pegRows', label: 'Deflector Peg Rows', type: 'range', category: 'sim', min: 0, max: 5, step: 1 },
       { key: 'dropRate', label: 'Drop Rate', type: 'range', category: 'sim', min: 1.0, max: 6.0, step: 0.2, unit: '/s' },
       { key: 'trailLength', label: 'Trail Length', type: 'range', category: 'sim', min: 0, max: 35, step: 1 },
@@ -309,8 +309,8 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
       orbSize: 24,
     },
     extraSchema: [
-      { key: 'layerCount', label: 'Glass Layers', type: 'range', category: 'sim', min: 6, max: 22, step: 1 },
-      { key: 'paneStrength', label: 'Hits Per Layer', type: 'range', category: 'sim', min: 1, max: 3, step: 1 },
+      { key: 'layerCount', label: 'Glass Layers', type: 'range', category: 'sim', min: 4, max: 36, step: 1 },
+      { key: 'paneStrength', label: 'Hits Per Layer', type: 'range', category: 'sim', min: 1, max: 5, step: 1 },
       { key: 'shardCount', label: 'Shards Per Break', type: 'range', category: 'sim', min: 6, max: 24, step: 2 },
       { key: 'orbSize', label: 'Orb Radius', type: 'range', category: 'sim', min: 16, max: 36, step: 1, unit: 'px' },
     ],
@@ -382,7 +382,7 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
       ballSize: 17,
     },
     extraSchema: [
-      { key: 'maxBalls', label: 'Max Swarm Count', type: 'range', category: 'sim', min: 12, max: 64, step: 4 },
+      { key: 'maxBalls', label: 'Max Swarm Count', type: 'range', category: 'sim', min: 16, max: 2000, step: 16 },
       {
         key: 'triggerMode',
         label: 'Multiply Trigger',
@@ -394,7 +394,7 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
         ],
       },
       { key: 'gateSpeed', label: 'Gate Rotation Speed', type: 'range', category: 'sim', min: 0.2, max: 3.0, step: 0.1 },
-      { key: 'ballSize', label: 'Ball Radius', type: 'range', category: 'sim', min: 10, max: 26, step: 1, unit: 'px' },
+      { key: 'ballSize', label: 'Ball Radius', type: 'range', category: 'sim', min: 4, max: 26, step: 1, unit: 'px' },
     ],
     create: () => new BallDoublerSim(),
   },
@@ -423,7 +423,7 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
       carveRadius: 18,
     },
     extraSchema: [
-      { key: 'spiralTurns', label: 'Spiral Turns', type: 'range', category: 'sim', min: 2.0, max: 5.5, step: 0.2 },
+      { key: 'spiralTurns', label: 'Spiral Turns', type: 'range', category: 'sim', min: 2.0, max: 8.0, step: 0.2 },
       { key: 'segmentHealth', label: 'Segment Strength', type: 'range', category: 'sim', min: 1, max: 3, step: 1 },
       { key: 'rotSpeed', label: 'Spiral Spin Speed', type: 'range', category: 'sim', min: 0.1, max: 2.5, step: 0.1 },
       { key: 'carveRadius', label: 'Orb Radius', type: 'range', category: 'sim', min: 12, max: 28, step: 1, unit: 'px' },
@@ -467,7 +467,7 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
           { value: 'spiralGrid', label: 'Vortex Mosaic' },
         ],
       },
-      { key: 'gridDensity', label: 'Grid Density', type: 'range', category: 'sim', min: 6, max: 14, step: 1 },
+      { key: 'gridDensity', label: 'Grid Density', type: 'range', category: 'sim', min: 6, max: 20, step: 1 },
       { key: 'buildSpeed', label: 'Snap Tempo', type: 'range', category: 'sim', min: 0.5, max: 3.0, step: 0.1, unit: 'x' },
       { key: 'mirrorSymmetry', label: 'Dual Side Dispensers', type: 'boolean', category: 'sim' },
     ],
@@ -489,7 +489,20 @@ export function getDefaultConfig(id: string): SimConfig {
 
 export function getSchemaForPlugin(id: string): ParamSchemaField[] {
   const plugin = getSimPlugin(id);
-  return [...COMMON_SCHEMA, ...plugin.extraSchema];
+  const common = COMMON_SCHEMA.map((field) => {
+    if (field.key !== 'ballCount') return field;
+    if (id === 'ballBattle' || id === 'marbleRace') {
+      return { ...field, min: 2, max: 200, step: 1 };
+    }
+    if (id === 'lineArena') {
+      return { ...field, min: 2, max: 24, step: 1 };
+    }
+    if (id === 'pianoRain') {
+      return { ...field, min: 1, max: 20, step: 1 };
+    }
+    return field;
+  });
+  return [...common, ...plugin.extraSchema];
 }
 
 export function randomizeConfig(id: string, randomSeed: number): SimConfig {
@@ -553,7 +566,7 @@ export function randomizeConfig(id: string, randomSeed: number): SimConfig {
       base.ballCount = next() < 0.75 ? 1 : 2;
       base.triggerMode = next() < 0.75 ? 'gate' : 'wall';
       base.gateSpeed = Number((0.6 + next() * 1.6).toFixed(1));
-      base.maxBalls = [24, 36, 48, 64][Math.floor(next() * 4)];
+      base.maxBalls = [32, 64, 128, 256, 512][Math.floor(next() * 5)];
       break;
     case 'spiralShatter':
       base.ballCount = Math.floor(1 + next() * 4);

@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, resolveCircleCircle } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  CameraFX,
   drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
@@ -57,6 +58,7 @@ export class PianoRainSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private fx = new CameraFX();
 
   private keys: PianoKey[] = [];
   private drops: RainDrop[] = [];
@@ -76,6 +78,7 @@ export class PianoRainSim implements Simulation {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
     this.palette = getPalette(config.palette);
+    this.fx.reset();
     this.keys = [];
     this.drops = [];
     this.pegs = [];
@@ -88,7 +91,7 @@ export class PianoRainSim implements Simulation {
     this.outroTimer = 0;
     this.pulse = 0;
 
-    const keyCount = clamp(Math.round(Number(config.keyCount ?? 10)), 6, 14);
+    const keyCount = clamp(Math.round(Number(config.keyCount ?? 10)), 6, 18);
     this.phraseTarget = Math.max(24, keyCount * 3);
 
     const totalW = ARENA_RIGHT - ARENA_LEFT;
@@ -127,7 +130,7 @@ export class PianoRainSim implements Simulation {
       }
     }
 
-    const initialCount = clamp(Math.round(Number(config.ballCount ?? 3)), 1, 10);
+    const initialCount = clamp(Math.round(Number(config.ballCount ?? 3)), 1, 20);
     for (let i = 0; i < initialCount; i++) {
       this.spawnDrop(370 + i * 35);
     }
@@ -162,10 +165,12 @@ export class PianoRainSim implements Simulation {
     const dropRate = clamp(Number(this.config.dropRate ?? 2.8) * speedMult, 0.8, 7.0);
     const trailMax = clamp(Math.round(Number(this.config.trailLength ?? 18)), 0, 22);
 
+    const effDt = this.fx.step(dt, () => this.rng.next());
     this.pulse = Math.max(0, this.pulse - dt * 3.2);
 
     if (this.notesPlayed >= this.phraseTarget && !this.phraseDone) {
       this.phraseDone = true;
+      this.fx.triggerSlowMo(0.45, 0.5);
       audioTrigger({ type: 'win', profile: 'piano', intensity: 0.9, noteIndex: this.keys.length, pan: 0 });
     }
     if (this.phraseDone) {
@@ -190,9 +195,9 @@ export class PianoRainSim implements Simulation {
 
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i];
-      d.vy += gravity * dt;
-      d.x += d.vx * dt;
-      d.y += d.vy * dt;
+      d.vy += gravity * effDt;
+      d.x += d.vx * effDt;
+      d.y += d.vy * effDt;
 
       if (d.x - d.radius < ARENA_LEFT) {
         d.x = ARENA_LEFT + d.radius;
@@ -293,7 +298,7 @@ export class PianoRainSim implements Simulation {
       }
     }
 
-    stepParticles(this.particles, dt, gravity * 0.25);
+    stepParticles(this.particles, effDt, gravity * 0.25);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -304,6 +309,8 @@ export class PianoRainSim implements Simulation {
     }
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
+    ctx.save();
+    this.fx.applyShake(ctx);
 
     // Fast flat layered vertical light beams (zero createLinearGradient per frame)
     ctx.save();
@@ -369,6 +376,7 @@ export class PianoRainSim implements Simulation {
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
+    ctx.restore();
 
     drawTitleBanner(
       ctx,

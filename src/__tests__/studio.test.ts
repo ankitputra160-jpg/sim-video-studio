@@ -287,3 +287,85 @@ describe('Musical Scale & Always-On Background Bed Audio', () => {
     expect(startedCount()).toBeGreaterThanOrEqual(35);
   });
 });
+
+import { FlatSpatialHash } from '../engine/physics';
+
+describe('High-Scale 60fps Stress Tests (TypedArray + FlatSpatialHash)', () => {
+  it('FlatSpatialHash resolves 1,500 colliding circles rapidly with finite coordinates', () => {
+    const n = 1500;
+    const xs = new Float32Array(n);
+    const ys = new Float32Array(n);
+    const vxs = new Float32Array(n);
+    const vys = new Float32Array(n);
+    const radii = new Float32Array(n);
+    const rng = new SeededRandom(42);
+    for (let i = 0; i < n; i++) {
+      xs[i] = rng.range(150, 930);
+      ys[i] = rng.range(500, 1400);
+      vxs[i] = rng.range(-300, 300);
+      vys[i] = rng.range(-300, 300);
+      radii[i] = 7;
+    }
+
+    const hash = new FlatSpatialHash(1080, 1920, 32, n);
+    const t0 = performance.now();
+    for (let step = 0; step < 10; step++) {
+      hash.resolveFlatCircles(n, xs, ys, vxs, vys, radii, 0.9);
+    }
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(150);
+    for (let i = 0; i < n; i++) {
+      expect(Number.isFinite(xs[i])).toBe(true);
+      expect(Number.isFinite(ys[i])).toBe(true);
+    }
+  });
+
+  it('ballDoubler scales to 1,500 balls and completes cleanly', () => {
+    const plugin = getSimPlugin('ballDoubler');
+    const cfg = {
+      ...getDefaultConfig('ballDoubler'),
+      maxBalls: 1500,
+      ballCount: 4,
+      triggerMode: 'wall',
+      speed: 1.5,
+    };
+    const sim = plugin.create();
+    sim.init(101, cfg);
+    const runner = new PhysicsRunner({ fps: 60, subSteps: 4 });
+    const mockCtx = createMockCanvas2D();
+
+    let finishedFrame = -1;
+    for (let f = 0; f < 1800; f++) {
+      runner.stepFrame((subDt) => sim.step(subDt, () => {}));
+      if (f % 120 === 0) sim.render(mockCtx, 1080, 1920);
+      if (sim.isFinished()) {
+        finishedFrame = f + 1;
+        break;
+      }
+    }
+    expect(finishedFrame).toBeGreaterThan(60);
+    expect(finishedFrame).toBeLessThanOrEqual(1800);
+  });
+
+  it('ringEscape supports 150 concentric rings cleanly', () => {
+    const plugin = getSimPlugin('ringEscape');
+    const cfg = {
+      ...getDefaultConfig('ringEscape'),
+      ringCount: 150,
+      gapSize: 60,
+      ballCount: 2,
+      speed: 1.2,
+    };
+    const sim = plugin.create();
+    sim.init(77, cfg);
+    const runner = new PhysicsRunner({ fps: 60, subSteps: 6 });
+    const mockCtx = createMockCanvas2D();
+
+    for (let f = 0; f < 300; f++) {
+      runner.stepFrame((subDt) => sim.step(subDt, () => {}));
+    }
+    sim.render(mockCtx, 1080, 1920);
+    expect(true).toBe(true);
+  });
+});

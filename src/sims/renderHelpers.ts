@@ -26,6 +26,61 @@ export interface FloatingLabel {
   maxLife: number;
 }
 
+/**
+ * Lightweight deterministic micro-screenshake + climax slow-motion controller.
+ */
+export class CameraFX {
+  private shakeStrength = 0;
+  private shakeX = 0;
+  private shakeY = 0;
+  private slowMoTimer = 0;
+  private slowMoScale = 1;
+
+  reset(): void {
+    this.shakeStrength = 0;
+    this.shakeX = 0;
+    this.shakeY = 0;
+    this.slowMoTimer = 0;
+    this.slowMoScale = 1;
+  }
+
+  addShake(amount: number): void {
+    this.shakeStrength = Math.min(22, Math.max(this.shakeStrength, amount));
+  }
+
+  triggerSlowMo(durationSec = 0.65, timeScale = 0.42): void {
+    this.slowMoTimer = Math.max(this.slowMoTimer, durationSec);
+    this.slowMoScale = clamp(timeScale, 0.2, 1);
+  }
+
+  /**
+   * Advances shake & slow-mo timers and returns the effective `dt` for simulation physics.
+   */
+  step(dt: number, rng: () => number): number {
+    if (this.shakeStrength > 0.2) {
+      this.shakeX = (rng() * 2 - 1) * this.shakeStrength;
+      this.shakeY = (rng() * 2 - 1) * this.shakeStrength;
+      this.shakeStrength *= Math.pow(0.84, dt * 60);
+    } else {
+      this.shakeStrength = 0;
+      this.shakeX = 0;
+      this.shakeY = 0;
+    }
+
+    if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
+      return dt * this.slowMoScale;
+    }
+    return dt;
+  }
+
+  applyShake(ctx: CanvasRenderingContext2D): void {
+    if (this.shakeX !== 0 || this.shakeY !== 0) {
+      ctx.translate(this.shakeX, this.shakeY);
+    }
+  }
+}
+
 export function spawnParticles(
   pool: Particle[],
   x: number,
@@ -44,7 +99,6 @@ export function spawnParticles(
     const speed = speedMin + rng() * (speedMax - speedMin);
     const maxLife = lifeSec * (0.7 + rng() * 0.6);
     if (pool.length >= MAX_PARTICLES) {
-      // Overwrite oldest slot to avoid array splice churn
       const idx = Math.floor(rng() * MAX_PARTICLES);
       const p = pool[idx];
       p.x = x;
@@ -79,7 +133,6 @@ export function stepParticles(pool: Particle[], dt: number, gravity = 280): void
     const p = pool[i];
     p.life -= dt;
     if (p.life <= 0) {
-      // Zero-GC swap-remove
       const last = pool.length - 1;
       if (i !== last) pool[i] = pool[last];
       pool.pop();
@@ -149,8 +202,36 @@ export function renderFloatingLabels(
   ctx.restore();
 }
 
+// Pre-rendered radial glow sprites keyed by color (zero shadowBlur)
+const glowSpriteCache = new Map<string, HTMLCanvasElement>();
+
+function getGlowSprite(color: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const cached = glowSpriteCache.get(color);
+  if (cached) return cached;
+
+  const size = 64;
+  const off = document.createElement('canvas');
+  off.width = size;
+  off.height = size;
+  const oCtx = off.getContext('2d');
+  if (!oCtx) return null;
+
+  const half = size * 0.5;
+  const rad = oCtx.createRadialGradient(half, half, 4, half, half, half);
+  rad.addColorStop(0, `${color}66`);
+  rad.addColorStop(0.55, `${color}22`);
+  rad.addColorStop(1, 'rgba(0,0,0,0)');
+  oCtx.fillStyle = rad;
+  oCtx.fillRect(0, 0, size, size);
+
+  if (glowSpriteCache.size > 48) glowSpriteCache.clear();
+  glowSpriteCache.set(color, off);
+  return off;
+}
+
 /**
- * Fast mobile-friendly neon glow circle using translucent layered halos (zero shadowBlur).
+ * Fast mobile-friendly neon glow circle using a cached offscreen glow sprite (zero shadowBlur).
  */
 export function drawGlowCircle(
   ctx: CanvasRenderingContext2D,
@@ -158,17 +239,19 @@ export function drawGlowCircle(
   y: number,
   radius: number,
   color: string,
-  haloScale = 1.6,
-  haloAlpha = 0.24
+  haloScale = 1.7,
+  haloAlpha = 0.85
 ): void {
+  const sprite = getGlowSprite(color);
+  if (sprite) {
+    const rHalo = radius * haloScale;
+    ctx.save();
+    ctx.globalAlpha = haloAlpha;
+    ctx.drawImage(sprite, x - rHalo, y - rHalo, rHalo * 2, rHalo * 2);
+    ctx.restore();
+  }
   ctx.save();
-  ctx.globalAlpha = haloAlpha;
   ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(x, y, radius * haloScale, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.globalAlpha = 1;
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fill();

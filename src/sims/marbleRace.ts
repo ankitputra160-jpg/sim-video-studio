@@ -8,6 +8,7 @@ import {
 } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  CameraFX,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -74,7 +75,8 @@ export class MarbleRaceSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
-  private grid = new SpatialHashGrid<Marble>(70);
+  private fx = new CameraFX();
+  private grid = new SpatialHashGrid<Marble>(60);
 
   private marbles: Marble[] = [];
   private bumpers: Bumper[] = [];
@@ -97,6 +99,7 @@ export class MarbleRaceSim implements Simulation {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
     this.palette = getPalette(config.palette);
+    this.fx.reset();
     this.particles = [];
     this.labels = [];
     this.elapsed = 0;
@@ -111,18 +114,20 @@ export class MarbleRaceSim implements Simulation {
     this.finishY = this.courseHeight - 280;
     this.cameraY = 0;
 
-    const count = clamp(Math.round(Number(config.ballCount ?? 8)), 2, 16);
-    const radius = clamp(24 - count * 0.45, 15, 22);
-    const gateSpan = RIGHT_WALL - LEFT_WALL - 140;
+    const count = clamp(Math.round(Number(config.ballCount ?? 8)), 2, 200);
+    const radius = count > 40 ? clamp(16 - count * 0.04, 8, 15) : clamp(24 - count * 0.45, 13, 22);
+    const gateSpan = RIGHT_WALL - LEFT_WALL - 100;
 
     this.marbles = [];
+    const cols = count > 24 ? 18 : count;
     for (let i = 0; i < count; i++) {
-      const frac = count > 1 ? i / (count - 1) : 0.5;
-      const rowOffset = (i % 2) * 34;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const frac = cols > 1 ? col / (cols - 1) : 0.5;
       this.marbles.push({
         id: i + 1,
-        x: LEFT_WALL + 70 + frac * gateSpan + this.rng.range(-10, 10),
-        y: START_Y + rowOffset,
+        x: LEFT_WALL + 50 + frac * gateSpan + this.rng.range(-8, 8),
+        y: START_Y + row * (radius * 2.2),
         vx: this.rng.range(-55, 55),
         vy: this.rng.range(40, 110),
         radius,
@@ -139,7 +144,7 @@ export class MarbleRaceSim implements Simulation {
     this.rails = [];
     this.spinners = [];
 
-    const spinnerCount = clamp(Math.round(Number(config.spinnerCount ?? 4)), 0, 10);
+    const spinnerCount = clamp(Math.round(Number(config.spinnerCount ?? 4)), 0, 12);
     const sectionStart = START_Y + 260;
     const sectionEnd = this.finishY - 220;
     const totalSpan = sectionEnd - sectionStart;
@@ -150,10 +155,10 @@ export class MarbleRaceSim implements Simulation {
       const mode = r % 3;
 
       if (mode === 0) {
-        const cols = r % 2 === 0 ? 5 : 4;
-        const margin = cols === 5 ? 160 : 220;
-        const stepX = (RIGHT_WALL - LEFT_WALL - margin * 2 + 120) / Math.max(1, cols - 1);
-        for (let c = 0; c < cols; c++) {
+        const bCols = r % 2 === 0 ? 5 : 4;
+        const margin = bCols === 5 ? 160 : 220;
+        const stepX = (RIGHT_WALL - LEFT_WALL - margin * 2 + 120) / Math.max(1, bCols - 1);
+        for (let c = 0; c < bCols; c++) {
           this.bumpers.push({
             x: LEFT_WALL + margin - 60 + c * stepX + this.rng.range(-18, 18),
             y: y + this.rng.range(-22, 22),
@@ -260,19 +265,21 @@ export class MarbleRaceSim implements Simulation {
       this.raceEnded = true;
     }
 
+    const effDt = this.fx.step(dt, () => this.rng.next());
     const speedMult = clamp(this.config.speed, 0.3, 2.5);
     const gravity = Math.max(220, this.config.gravity * 960 * speedMult);
     const restitution = clamp(this.config.bounce, 0.3, 1.05);
+    const denseMode = this.marbles.length > 24;
 
     for (const bumper of this.bumpers) {
       bumper.flash = Math.max(0, bumper.flash - dt * 4);
     }
     for (const spinner of this.spinners) {
-      spinner.angle += spinner.rotSpeed * speedMult * dt;
+      spinner.angle += spinner.rotSpeed * speedMult * effDt;
     }
 
     for (const m of this.marbles) {
-      m.vy += gravity * dt;
+      m.vy += gravity * effDt;
       const maxSp = 1280 * speedMult;
       const sp = Math.hypot(m.vx, m.vy);
       if (sp > maxSp) {
@@ -280,8 +287,8 @@ export class MarbleRaceSim implements Simulation {
         m.vy = (m.vy / sp) * maxSp;
       }
 
-      m.x += m.vx * dt;
-      m.y += m.vy * dt;
+      m.x += m.vx * effDt;
+      m.y += m.vy * effDt;
 
       const pan = clamp((m.x - 540) / 460, -0.85, 0.85);
 
@@ -297,7 +304,7 @@ export class MarbleRaceSim implements Simulation {
       if (m.y + m.radius > floorY) {
         m.y = floorY - m.radius;
         if (m.vy > 0) m.vy = -m.vy * 0.45;
-        m.vx *= Math.pow(0.92, dt * 60);
+        m.vx *= Math.pow(0.92, effDt * 60);
       }
 
       for (const b of this.bumpers) {
@@ -310,25 +317,27 @@ export class MarbleRaceSim implements Simulation {
         if (impact > 90) {
           b.flash = 1;
           this.noteStep++;
-          spawnParticles(
-            this.particles,
-            m.x,
-            m.y,
-            b.color,
-            5,
-            () => this.rng.next(),
-            90,
-            260,
-            2.5,
-            5.5,
-            0.35
-          );
-          audioTrigger({
-            type: 'bumper',
-            intensity: clamp(impact / 700, 0.2, 0.9),
-            noteIndex: this.noteStep,
-            pan,
-          });
+          if (!denseMode || (this.noteStep & 3) === 0) {
+            spawnParticles(
+              this.particles,
+              m.x,
+              m.y,
+              b.color,
+              denseMode ? 2 : 5,
+              () => this.rng.next(),
+              90,
+              260,
+              2.5,
+              5.5,
+              0.35
+            );
+            audioTrigger({
+              type: 'bumper',
+              intensity: clamp(impact / 700, 0.25, 0.9),
+              noteIndex: this.noteStep,
+              pan,
+            });
+          }
         }
       }
 
@@ -347,12 +356,14 @@ export class MarbleRaceSim implements Simulation {
         );
         if (impact > 180) {
           this.noteStep++;
-          audioTrigger({
-            type: 'bounce',
-            intensity: clamp(impact / 800, 0.15, 0.65),
-            noteIndex: this.noteStep,
-            pan,
-          });
+          if (!denseMode || (this.noteStep & 3) === 0) {
+            audioTrigger({
+              type: 'bounce',
+              intensity: clamp(impact / 800, 0.2, 0.65),
+              noteIndex: this.noteStep,
+              pan,
+            });
+          }
         }
       }
 
@@ -380,31 +391,20 @@ export class MarbleRaceSim implements Simulation {
           );
           if (impact > 150) {
             this.noteStep++;
-            spawnParticles(
-              this.particles,
-              m.x,
-              m.y,
-              spn.color,
-              4,
-              () => this.rng.next(),
-              100,
-              280,
-              2.5,
-              5,
-              0.35
-            );
-            audioTrigger({
-              type: 'bumper',
-              intensity: clamp(impact / 750, 0.25, 0.85),
-              noteIndex: this.noteStep,
-              pan,
-            });
+            if (!denseMode || (this.noteStep & 3) === 0) {
+              audioTrigger({
+                type: 'bumper',
+                intensity: clamp(impact / 750, 0.25, 0.85),
+                noteIndex: this.noteStep,
+                pan,
+              });
+            }
           }
         }
       }
 
       if (!m.finished && Math.hypot(m.vx, m.vy) < 42) {
-        m.stallTimer += dt;
+        m.stallTimer += effDt;
         if (m.stallTimer > 0.25) {
           m.vx += (m.x < 540 ? 1 : -1) * 140 + this.rng.range(-40, 40);
           m.vy += 90;
@@ -421,58 +421,62 @@ export class MarbleRaceSim implements Simulation {
         m.finishTime = this.elapsed;
         if (this.firstFinishTime < 0) {
           this.firstFinishTime = this.elapsed;
+          this.fx.addShake(10);
+          this.fx.triggerSlowMo(0.5, 0.45);
         }
 
-        spawnParticles(
-          this.particles,
-          m.x,
-          this.finishY,
-          m.color,
-          20,
-          () => this.rng.next(),
-          160,
-          520,
-          4,
-          9,
-          0.8
-        );
+        if (m.finishRank <= 5) {
+          spawnParticles(
+            this.particles,
+            m.x,
+            this.finishY,
+            m.color,
+            18,
+            () => this.rng.next(),
+            160,
+            520,
+            4,
+            9,
+            0.8
+          );
+          const rankText =
+            m.finishRank === 1
+              ? `1ST PLACE! #${m.id}`
+              : m.finishRank === 2
+              ? `2ND #${m.id}`
+              : m.finishRank === 3
+              ? `3RD #${m.id}`
+              : `#${m.id} (${m.finishRank}th)`;
 
-        const rankText =
-          m.finishRank === 1
-            ? `1ST PLACE! #${m.id}`
-            : m.finishRank === 2
-            ? `2ND #${m.id}`
-            : m.finishRank === 3
-            ? `3RD #${m.id}`
-            : `#${m.id} (${m.finishRank}th)`;
+          this.labels.push({
+            x: clamp(m.x, 220, 860),
+            y: this.finishY - 40 - (m.finishRank - 1) * 28,
+            vy: -75,
+            text: rankText,
+            color: m.color,
+            size: m.finishRank === 1 ? 48 : 34,
+            life: 1.4,
+            maxLife: 1.4,
+          });
 
-        this.labels.push({
-          x: clamp(m.x, 220, 860),
-          y: this.finishY - 40 - (m.finishRank - 1) * 28,
-          vy: -75,
-          text: rankText,
-          color: m.color,
-          size: m.finishRank === 1 ? 48 : 34,
-          life: 1.4,
-          maxLife: 1.4,
-        });
-
-        audioTrigger({
-          type: m.finishRank === 1 ? 'win' : 'finish',
-          intensity: m.finishRank === 1 ? 1.0 : 0.7,
-          noteIndex: this.noteStep + m.finishRank * 2,
-          pan,
-        });
+          audioTrigger({
+            type: m.finishRank === 1 ? 'win' : 'finish',
+            intensity: m.finishRank === 1 ? 1.0 : 0.7,
+            noteIndex: this.noteStep + m.finishRank * 2,
+            pan,
+          });
+        }
       }
 
-      const last = m.trail[m.trail.length - 1];
-      if (!last || Math.hypot(m.x - last.x, m.y - last.y) > 8) {
-        m.trail.push({ x: m.x, y: m.y });
-        if (m.trail.length > 14) m.trail.shift();
+      if (!denseMode) {
+        const last = m.trail[m.trail.length - 1];
+        if (!last || Math.hypot(m.x - last.x, m.y - last.y) > 8) {
+          m.trail.push({ x: m.x, y: m.y });
+          if (m.trail.length > 12) m.trail.shift();
+        }
       }
     }
 
-    // Spatial hash broadphase for marble-vs-marble collisions
     this.grid.forEachPair(this.marbles, (a, b) => {
       resolveCircleCircle(a, b, restitution);
     });
@@ -482,7 +486,7 @@ export class MarbleRaceSim implements Simulation {
     const targetCam = clamp(focusY - 820, 0, this.courseHeight - 1920);
     this.cameraY = lerp(this.cameraY, targetCam, clamp(dt * 8, 0, 1));
 
-    stepParticles(this.particles, dt, gravity * 0.25);
+    stepParticles(this.particles, effDt, gravity * 0.25);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -498,6 +502,7 @@ export class MarbleRaceSim implements Simulation {
     const viewBot = this.cameraY + 2040;
 
     ctx.save();
+    this.fx.applyShake(ctx);
     ctx.translate(0, -this.cameraY);
 
     ctx.strokeStyle = this.palette.border;
@@ -572,9 +577,11 @@ export class MarbleRaceSim implements Simulation {
       ctx.restore();
     }
 
-    const showLabels = this.config.showLabels !== false;
+    const denseMode = this.marbles.length > 24;
+    const showLabels = !denseMode && this.config.showLabels !== false;
     for (const m of this.marbles) {
-      if (m.trail.length > 1) {
+      if (m.y + m.radius < viewTop || m.y - m.radius > viewBot) continue;
+      if (!denseMode && m.trail.length > 1) {
         ctx.save();
         ctx.strokeStyle = m.color;
         ctx.lineCap = 'round';
@@ -595,9 +602,11 @@ export class MarbleRaceSim implements Simulation {
       ctx.beginPath();
       ctx.arc(m.x, m.y, m.radius, 0, Math.PI * 2);
       ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-      ctx.stroke();
+      if (!denseMode) {
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.stroke();
+      }
 
       if (showLabels) {
         ctx.fillStyle = '#090b14';

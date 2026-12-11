@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, lerp } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  CameraFX,
   drawRoundRectPath,
   drawStudioBackground,
   drawTitleBanner,
@@ -37,6 +38,7 @@ export class BrickBuildSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private fx = new CameraFX();
 
   private bricks: BrickSlot[] = [];
   private particles: Particle[] = [];
@@ -54,6 +56,7 @@ export class BrickBuildSim implements Simulation {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
     this.palette = getPalette(config.palette);
+    this.fx.reset();
     this.bricks = [];
     this.particles = [];
     this.labels = [];
@@ -65,7 +68,7 @@ export class BrickBuildSim implements Simulation {
     this.outroTimer = 0;
     this.wavePhase = 0;
 
-    const density = clamp(Math.round(Number(config.gridDensity ?? 9)), 6, 14);
+    const density = clamp(Math.round(Number(config.gridDensity ?? 9)), 6, 20);
     const pattern = String(config.patternType ?? 'mandala');
     const mirror = config.mirrorSymmetry !== false;
 
@@ -146,6 +149,7 @@ export class BrickBuildSim implements Simulation {
     const snapInterval = 0.085 / buildSpeed;
     const flyDuration = 0.24 / buildSpeed;
 
+    const effDt = this.fx.step(dt, () => this.rng.next());
     this.pulse = Math.max(0, this.pulse - dt * 3.5);
     if (this.completed) {
       this.wavePhase += dt * 5;
@@ -169,6 +173,7 @@ export class BrickBuildSim implements Simulation {
           b.flash = 1;
           this.lockedCount++;
           this.pulse = 0.35;
+          this.fx.addShake(2.5);
 
           const cx = b.targetX + b.w * 0.5;
           const cy = b.targetY + b.h * 0.5;
@@ -196,6 +201,7 @@ export class BrickBuildSim implements Simulation {
 
           if (this.lockedCount >= this.bricks.length && !this.completed) {
             this.completed = true;
+            this.fx.addShake(10);
             this.labels.push({
               x: CX,
               y: CY,
@@ -212,7 +218,7 @@ export class BrickBuildSim implements Simulation {
       }
     }
 
-    stepParticles(this.particles, dt, 180);
+    stepParticles(this.particles, effDt, 180);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -223,6 +229,8 @@ export class BrickBuildSim implements Simulation {
     }
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
+    ctx.save();
+    this.fx.applyShake(ctx);
 
     ctx.save();
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
@@ -276,6 +284,7 @@ export class BrickBuildSim implements Simulation {
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
+    ctx.restore();
 
     const pct = this.bricks.length > 0 ? Math.round((this.lockedCount / this.bricks.length) * 100) : 100;
     drawTitleBanner(

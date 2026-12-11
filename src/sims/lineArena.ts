@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, nearestPointOnSegment } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  CameraFX,
   drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
@@ -47,6 +48,7 @@ export class LineArenaSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private fx = new CameraFX();
 
   private agents: LightAgent[] = [];
   private particles: Particle[] = [];
@@ -62,6 +64,7 @@ export class LineArenaSim implements Simulation {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
     this.palette = getPalette(config.palette);
+    this.fx.reset();
     this.agents = [];
     this.particles = [];
     this.labels = [];
@@ -72,9 +75,9 @@ export class LineArenaSim implements Simulation {
     this.winAnnounced = false;
     this.outroTimer = 0;
 
-    const count = clamp(Math.round(Number(config.ballCount ?? 6)), 2, 12);
+    const count = clamp(Math.round(Number(config.ballCount ?? 6)), 2, 24);
     const baseSpeed = 340 * clamp(config.speed, 0.4, 2.2);
-    const spawnR = 260;
+    const spawnR = 270;
 
     for (let i = 0; i < count; i++) {
       const slot = (i / count) * Math.PI * 2 + this.rng.range(-0.1, 0.1);
@@ -140,6 +143,7 @@ export class LineArenaSim implements Simulation {
     agent.alive = false;
     this.pulse = 0.85;
     this.noteStep++;
+    this.fx.addShake(9);
 
     spawnParticles(
       this.particles,
@@ -180,10 +184,10 @@ export class LineArenaSim implements Simulation {
     if (this.winAnnounced) {
       this.outroTimer += dt;
     } else if (this.elapsed > 9) {
-      // Gentle arena shrink guarantees a thrilling last-survivor finish
       this.shrinkScale = clamp(1 - (this.elapsed - 9) * 0.032, 0.42, 1);
     }
 
+    const effDt = this.fx.step(dt, () => this.rng.next());
     this.pulse = Math.max(0, this.pulse - dt * 3);
     const agility = clamp(Number(this.config.turnAgility ?? 3.6), 1.5, 6.5);
     const trailLife = clamp(Number(this.config.trailDuration ?? 5.5), 1.5, 12.0);
@@ -193,12 +197,12 @@ export class LineArenaSim implements Simulation {
     for (const a of this.agents) {
       if (!a.alive) continue;
 
-      for (const pt of a.trail) pt.age += dt;
-      while (a.trail.length > 2 && (a.trail[0].age > trailLife || a.trail.length > 140)) {
+      for (const pt of a.trail) pt.age += effDt;
+      while (a.trail.length > 2 && (a.trail[0].age > trailLife || a.trail.length > 120)) {
         a.trail.shift();
       }
 
-      a.steerTimer -= dt;
+      a.steerTimer -= effDt;
       if (a.steerTimer <= 0) {
         a.turnBias = this.rng.chance(0.5) ? 1 : -1;
         a.steerTimer = this.rng.range(0.35, 1.1);
@@ -221,14 +225,14 @@ export class LineArenaSim implements Simulation {
         const leftSafe = (allowWrap || this.isInsideArena(lx, ly, 20)) && !this.isPointNearAnyTrail(lx, ly, a, 22);
         const rightSafe = (allowWrap || this.isInsideArena(rx, ry, 20)) && !this.isPointNearAnyTrail(rx, ry, a, 22);
 
-        if (leftSafe && !rightSafe) a.angle -= agility * dt * 1.35;
-        else if (rightSafe && !leftSafe) a.angle += agility * dt * 1.35;
-        else a.angle += a.turnBias * agility * dt * 1.35;
+        if (leftSafe && !rightSafe) a.angle -= agility * effDt * 1.35;
+        else if (rightSafe && !leftSafe) a.angle += agility * effDt * 1.35;
+        else a.angle += a.turnBias * agility * effDt * 1.35;
       } else {
-        a.angle += a.turnBias * 0.45 * agility * 0.35 * dt;
+        a.angle += a.turnBias * 0.45 * agility * 0.35 * effDt;
       }
 
-      const moveDist = a.speed * dt;
+      const moveDist = a.speed * effDt;
       a.x += Math.cos(a.angle) * moveDist;
       a.y += Math.sin(a.angle) * moveDist;
       a.sampleDist += moveDist;
@@ -278,6 +282,8 @@ export class LineArenaSim implements Simulation {
     const alive = this.agents.filter((ag) => ag.alive);
     if (alive.length <= 1 && !this.winAnnounced) {
       this.winAnnounced = true;
+      this.fx.addShake(15);
+      this.fx.triggerSlowMo(0.65, 0.4);
       const champ = alive[0];
       if (champ) {
         this.labels.push({
@@ -294,7 +300,7 @@ export class LineArenaSim implements Simulation {
       audioTrigger({ type: 'win', profile: 'arena', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
     }
 
-    stepParticles(this.particles, dt, 120);
+    stepParticles(this.particles, effDt, 120);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -305,6 +311,9 @@ export class LineArenaSim implements Simulation {
     }
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
+
+    ctx.save();
+    this.fx.applyShake(ctx);
 
     const isCircle = String(this.config.arenaShape ?? 'box') === 'circle';
     const shrinking = this.shrinkScale < 0.99;
@@ -334,7 +343,6 @@ export class LineArenaSim implements Simulation {
         ctx.lineJoin = 'round';
         ctx.strokeStyle = a.color;
 
-        // Outer soft halo pass + crisp inner core (zero shadowBlur)
         ctx.globalAlpha = 0.25;
         ctx.lineWidth = 18;
         ctx.beginPath();
@@ -353,7 +361,7 @@ export class LineArenaSim implements Simulation {
         ctx.restore();
       }
 
-      drawGlowCircle(ctx, a.x, a.y, 13, a.color, 1.75, 0.28);
+      drawGlowCircle(ctx, a.x, a.y, 13, a.color, 1.75, 0.85);
       ctx.save();
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
@@ -364,6 +372,7 @@ export class LineArenaSim implements Simulation {
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
+    ctx.restore();
 
     const aliveCount = this.agents.filter((a) => a.alive).length;
     drawTitleBanner(

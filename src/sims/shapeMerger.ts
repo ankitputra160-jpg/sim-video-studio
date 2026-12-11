@@ -2,6 +2,7 @@ import { getPalette, type ColorPalette } from '../engine/palettes';
 import { clamp, lerp, resolveCircleCircle, SpatialHashGrid } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  CameraFX,
   drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
@@ -51,6 +52,7 @@ export class ShapeMergerSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private fx = new CameraFX();
   private grid = new SpatialHashGrid<MergeOrb>(150);
 
   private orbs: MergeOrb[] = [];
@@ -80,6 +82,7 @@ export class ShapeMergerSim implements Simulation {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
     this.palette = getPalette(config.palette);
+    this.fx.reset();
 
     this.orbs = [];
     this.shockwaves = [];
@@ -150,6 +153,7 @@ export class ShapeMergerSim implements Simulation {
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
     this.elapsed += dt;
+    const effDt = this.fx.step(dt, () => this.rng.next());
     if (this.finaleReached) {
       this.outroTimer += dt;
     }
@@ -276,6 +280,7 @@ export class ShapeMergerSim implements Simulation {
         }
 
         this.combo++;
+        this.fx.addShake(Math.min(10, 3 + nextT));
         this.comboTimer = 1.25;
         this.noteStep = this.combo > 1 ? this.noteStep + 1 : nextT + 1;
         this.highestTier = Math.max(this.highestTier, nextT);
@@ -326,6 +331,8 @@ export class ShapeMergerSim implements Simulation {
 
         if (nextT >= this.maxTier - 1 && !this.finaleReached) {
           this.finaleReached = true;
+          this.fx.addShake(14);
+          this.fx.triggerSlowMo(0.55, 0.42);
           this.labels.push({
             x: 540,
             y: 780,
@@ -410,7 +417,7 @@ export class ShapeMergerSim implements Simulation {
       }
     }
 
-    stepParticles(this.particles, dt, gravity * 0.25);
+    stepParticles(this.particles, effDt, gravity * 0.25);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -497,6 +504,8 @@ export class ShapeMergerSim implements Simulation {
     }
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.combo > 1 ? 0.45 : 0);
+    ctx.save();
+    this.fx.applyShake(ctx);
 
     const leftWall = 540 - this.boxWidth * 0.5;
     const rightWall = 540 + this.boxWidth * 0.5;
@@ -564,6 +573,7 @@ export class ShapeMergerSim implements Simulation {
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
+    ctx.restore();
 
     ctx.save();
     const ladderCount = Math.min(this.maxTier, 9);

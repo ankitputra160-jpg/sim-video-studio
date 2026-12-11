@@ -1,7 +1,8 @@
 import { getPalette, type ColorPalette } from '../engine/palettes';
-import { clamp, resolveCircleCircle } from '../engine/physics';
+import { clamp, resolveCircleCircle, SpatialHashGrid } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
+  CameraFX,
   drawGlowCircle,
   drawRoundRectPath,
   drawStudioBackground,
@@ -50,8 +51,11 @@ export class BallBattleSim implements Simulation {
   private rng = new SeededRandom(1);
   private config!: SimConfig;
   private palette!: ColorPalette;
+  private fx = new CameraFX();
+  private grid = new SpatialHashGrid<FighterBall>(72);
 
   private fighters: FighterBall[] = [];
+  private aliveFighters: FighterBall[] = [];
   private powerUps: PowerUpOrb[] = [];
   private particles: Particle[] = [];
   private labels: FloatingLabel[] = [];
@@ -68,7 +72,9 @@ export class BallBattleSim implements Simulation {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
     this.palette = getPalette(config.palette);
+    this.fx.reset();
     this.fighters = [];
+    this.aliveFighters = [];
     this.powerUps = [];
     this.particles = [];
     this.labels = [];
@@ -80,24 +86,25 @@ export class BallBattleSim implements Simulation {
     this.outroTimer = 0;
     this.screenFlash = 0;
 
-    const count = clamp(Math.round(Number(config.ballCount ?? 6)), 2, 12);
+    const count = clamp(Math.round(Number(config.ballCount ?? 6)), 2, 200);
     const startHp = clamp(Math.round(Number(config.startingHp ?? 100)), 40, 300);
     const baseSpeed = 380 * clamp(config.speed, 0.3, 2.5);
-    const spawnRingR = INITIAL_ARENA_R * 0.56;
+    const maxSafeR = Math.sqrt((INITIAL_ARENA_R * INITIAL_ARENA_R * 0.42) / count);
+    const baseRadius = clamp(Math.min(50 - count * 0.3, maxSafeR), 10, 46);
 
     for (let i = 0; i < count; i++) {
       const slotAngle = (i / count) * Math.PI * 2 + this.rng.range(-0.15, 0.15);
+      const ringFrac = count > 24 ? this.rng.range(0.2, 0.82) : 0.56;
       const moveAngle = this.rng.range(0, Math.PI * 2);
       const speed = baseSpeed * this.rng.range(0.88, 1.15);
-      const radius = clamp(52 - count * 1.4, 30, 48);
 
-      this.fighters.push({
+      const f: FighterBall = {
         id: i + 1,
-        x: CX + Math.cos(slotAngle) * spawnRingR,
-        y: CY + Math.sin(slotAngle) * spawnRingR,
+        x: CX + Math.cos(slotAngle) * (INITIAL_ARENA_R * ringFrac),
+        y: CY + Math.sin(slotAngle) * (INITIAL_ARENA_R * ringFrac),
         vx: Math.cos(moveAngle) * speed,
         vy: Math.sin(moveAngle) * speed,
-        radius,
+        radius: baseRadius,
         hp: startHp,
         maxHp: startHp,
         color: this.palette.colors[i % this.palette.colors.length],
@@ -106,7 +113,9 @@ export class BallBattleSim implements Simulation {
         alive: true,
         boostTimer: 0,
         trail: [],
-      });
+      };
+      this.fighters.push(f);
+      this.aliveFighters.push(f);
     }
   }
 
@@ -124,6 +133,7 @@ export class BallBattleSim implements Simulation {
     if (this.winAnnounced) {
       this.outroTimer += dt;
     }
+    const effDt = this.fx.step(dt, () => this.rng.next());
     this.screenFlash = Math.max(0, this.screenFlash - dt * 3);
 
     const speedMult = clamp(this.config.speed, 0.3, 2.5);
@@ -131,11 +141,12 @@ export class BallBattleSim implements Simulation {
     const restitution = clamp(this.config.bounce, 0.6, 1.15);
     const shrinkEnabled = this.config.shrinkArena !== false;
     const powerUpsEnabled = this.config.powerUps !== false;
+    const denseMode = this.fighters.length > 24;
 
     const targetDur = this.config.autoDuration
       ? Math.min(24, (this.config.maxDuration ?? 45) * 0.58)
       : this.config.duration;
-    const shrinkStart = Math.max(3, targetDur * 0.32);
+    const shrinkStart = Math.max(3, targetDur * 0.3);
 
     if (shrinkEnabled && this.elapsed > shrinkStart && !this.winAnnounced) {
       const shrinkProgress = clamp(
@@ -143,11 +154,11 @@ export class BallBattleSim implements Simulation {
         0,
         1
       );
-      this.arenaRadius = INITIAL_ARENA_R - shrinkProgress * 235;
+      this.arenaRadius = INITIAL_ARENA_R - shrinkProgress * 245;
     }
 
     if (powerUpsEnabled && !this.winAnnounced) {
-      this.powerUpTimer -= dt;
+      this.powerUpTimer -= effDt;
       if (this.powerUpTimer <= 0 && this.powerUps.length < 2) {
         const angle = this.rng.range(0, Math.PI * 2);
         const r = this.rng.range(0, Math.max(40, this.arenaRadius - 90));
@@ -163,23 +174,22 @@ export class BallBattleSim implements Simulation {
     }
 
     for (const p of this.powerUps) {
-      p.pulse += dt * 5;
+      p.pulse += effDt * 5;
     }
 
     const { radius: boundR, isBox } = this.getArenaBounds();
     const minFighterSpeed = 295 * speedMult;
     const maxFighterSpeed = 940 * speedMult;
+    const maxSafeR = Math.sqrt((INITIAL_ARENA_R * INITIAL_ARENA_R * 0.42) / this.fighters.length);
+    const baseR = clamp(Math.min(50 - this.fighters.length * 0.3, maxSafeR), 10, 46);
 
-    for (const f of this.fighters) {
-      if (!f.alive) continue;
+    for (const f of this.aliveFighters) {
       f.flash = Math.max(0, f.flash - dt * 5);
-      f.boostTimer = Math.max(0, f.boostTimer - dt);
+      f.boostTimer = Math.max(0, f.boostTimer - effDt);
 
-      const hpRatio = clamp(f.hp / f.maxHp, 0.2, 1.5);
-      const baseR = clamp(50 - this.fighters.length * 1.2, 28, 46);
-      f.radius = baseR * (0.72 + 0.34 * hpRatio);
-
-      f.vy += gravity * dt;
+      const hpRatio = clamp(f.hp / f.maxHp, 0.25, 1.45);
+      f.radius = baseR * (0.72 + 0.32 * hpRatio);
+      f.vy += gravity * effDt;
 
       const curSp = Math.hypot(f.vx, f.vy);
       if (curSp < minFighterSpeed && curSp > 1e-4) {
@@ -192,8 +202,8 @@ export class BallBattleSim implements Simulation {
         f.vy *= s;
       }
 
-      f.x += f.vx * dt;
-      f.y += f.vy * dt;
+      f.x += f.vx * effDt;
+      f.y += f.vy * effDt;
 
       const pan = clamp((f.x - CX) / 450, -0.85, 0.85);
 
@@ -262,7 +272,7 @@ export class BallBattleSim implements Simulation {
             pu.x,
             pu.y,
             pu.kind === 'heal' ? '#4ade80' : '#facc15',
-            12,
+            10,
             () => this.rng.next(),
             120,
             340,
@@ -276,72 +286,80 @@ export class BallBattleSim implements Simulation {
         }
       }
 
-      const last = f.trail[f.trail.length - 1];
-      if (!last || Math.hypot(f.x - last.x, f.y - last.y) > 7) {
-        f.trail.push({ x: f.x, y: f.y });
-        if (f.trail.length > 10) f.trail.shift();
+      if (!denseMode) {
+        const last = f.trail[f.trail.length - 1];
+        if (!last || Math.hypot(f.x - last.x, f.y - last.y) > 7) {
+          f.trail.push({ x: f.x, y: f.y });
+          if (f.trail.length > 10) f.trail.shift();
+        }
       }
     }
 
-    for (let i = 0; i < this.fighters.length; i++) {
-      const a = this.fighters[i];
-      if (!a.alive) continue;
-      for (let j = i + 1; j < this.fighters.length; j++) {
-        const b = this.fighters[j];
-        if (!b.alive) continue;
+    // O(N) spatial hash collisions
+    this.grid.forEachPair(this.aliveFighters, (a, b) => {
+      if (!a.alive || !b.alive) return;
+      const impact = resolveCircleCircle(a, b, Math.max(0.85, restitution));
+      if (impact > 40) {
+        const hitX = (a.x + b.x) * 0.5;
+        const hitY = (a.y + b.y) * 0.5;
+        const pan = clamp((hitX - CX) / 440, -0.85, 0.85);
 
-        const impact = resolveCircleCircle(a, b, Math.max(0.85, restitution));
-        if (impact > 40) {
-          const hitX = (a.x + b.x) * 0.5;
-          const hitY = (a.y + b.y) * 0.5;
-          const pan = clamp((hitX - CX) / 440, -0.85, 0.85);
+        const baseDmg = clamp(Math.round(impact / 36), 7, 26);
+        const dmgToB = Math.round(baseDmg * (a.boostTimer > 0 ? 1.85 : 1) * this.rng.range(0.85, 1.15));
+        const dmgToA = Math.round(baseDmg * (b.boostTimer > 0 ? 1.85 : 1) * this.rng.range(0.85, 1.15));
 
-          const baseDmg = clamp(Math.round(impact / 38), 6, 24);
-          const dmgToB = Math.round(baseDmg * (a.boostTimer > 0 ? 1.85 : 1) * this.rng.range(0.85, 1.15));
-          const dmgToA = Math.round(baseDmg * (b.boostTimer > 0 ? 1.85 : 1) * this.rng.range(0.85, 1.15));
+        a.hp -= dmgToA;
+        b.hp -= dmgToB;
+        a.flash = 1;
+        b.flash = 1;
+        this.noteStep++;
 
-          a.hp -= dmgToA;
-          b.hp -= dmgToB;
-          a.flash = 1;
-          b.flash = 1;
-          this.noteStep++;
-
+        if (!denseMode || (this.noteStep & 3) === 0) {
           spawnParticles(
             this.particles,
             hitX,
             hitY,
             '#ffffff',
-            6,
+            denseMode ? 2 : 5,
             () => this.rng.next(),
             140,
-            400,
+            380,
             2.5,
-            6,
-            0.35
+            5.5,
+            0.32
           );
-
           audioTrigger({
             type: 'clash',
             intensity: clamp(impact / 750, 0.3, 0.95),
             noteIndex: this.noteStep,
             pan,
           });
+        }
 
-          if (b.hp <= 0 && b.alive) {
-            this.eliminateFighter(b, a, audioTrigger);
-          }
-          if (a.hp <= 0 && a.alive) {
-            this.eliminateFighter(a, b, audioTrigger);
-          }
+        if (b.hp <= 0 && b.alive) {
+          this.eliminateFighter(b, a, audioTrigger, denseMode);
+        }
+        if (a.hp <= 0 && a.alive) {
+          this.eliminateFighter(a, b, audioTrigger, denseMode);
         }
       }
+    });
+
+    // Rebuild compact alive list when needed
+    let aliveCount = 0;
+    for (let i = 0; i < this.aliveFighters.length; i++) {
+      if (this.aliveFighters[i].alive) aliveCount++;
+    }
+    if (aliveCount < this.aliveFighters.length) {
+      this.aliveFighters = this.aliveFighters.filter((f) => f.alive);
     }
 
-    const aliveList = this.fighters.filter((f) => f.alive);
-    if (aliveList.length <= 1 && !this.winAnnounced) {
+    if (this.aliveFighters.length <= 1 && !this.winAnnounced) {
       this.winAnnounced = true;
-      const champ = aliveList[0];
-      this.screenFlash = 0.8;
+      const champ = this.aliveFighters[0];
+      this.screenFlash = 0.85;
+      this.fx.addShake(15);
+      this.fx.triggerSlowMo(0.65, 0.4);
       if (champ) {
         spawnParticles(
           this.particles,
@@ -370,45 +388,49 @@ export class BallBattleSim implements Simulation {
       audioTrigger({ type: 'win', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
     }
 
-    stepParticles(this.particles, dt, gravity * 0.4);
+    stepParticles(this.particles, effDt, gravity * 0.4);
     stepFloatingLabels(this.labels, dt);
   }
 
   private eliminateFighter(
     victim: FighterBall,
     attacker: FighterBall,
-    audioTrigger: AudioTriggerFn
+    audioTrigger: AudioTriggerFn,
+    denseMode: boolean
   ): void {
     victim.alive = false;
     victim.hp = 0;
     attacker.kills++;
     attacker.hp = Math.min(attacker.maxHp * 1.4, attacker.hp + Math.round(attacker.maxHp * 0.16));
-    this.screenFlash = 0.45;
+    this.screenFlash = 0.4;
+    if (!denseMode) this.fx.addShake(8);
 
     spawnParticles(
       this.particles,
       victim.x,
       victim.y,
       victim.color,
-      26,
+      denseMode ? 8 : 22,
       () => this.rng.next(),
       160,
-      580,
-      4,
-      9.5,
-      0.75
+      540,
+      3.5,
+      8.5,
+      0.7
     );
 
-    this.labels.push({
-      x: victim.x,
-      y: victim.y,
-      vy: -95,
-      text: `KO! #${victim.id}`,
-      color: victim.color,
-      size: 40,
-      life: 1.0,
-      maxLife: 1.0,
-    });
+    if (!denseMode || this.aliveFighters.length <= 16) {
+      this.labels.push({
+        x: victim.x,
+        y: victim.y,
+        vy: -95,
+        text: `KO! #${victim.id}`,
+        color: victim.color,
+        size: 38,
+        life: 0.9,
+        maxLife: 0.9,
+      });
+    }
 
     audioTrigger({
       type: 'eliminate',
@@ -425,6 +447,9 @@ export class BallBattleSim implements Simulation {
     }
 
     drawStudioBackground(ctx, 1080, 1920, this.palette, this.screenFlash);
+
+    ctx.save();
+    this.fx.applyShake(ctx);
 
     const { radius: boundR, isBox } = this.getArenaBounds();
     const shrinking = boundR < INITIAL_ARENA_R - 4;
@@ -460,7 +485,7 @@ export class BallBattleSim implements Simulation {
     for (const pu of this.powerUps) {
       const scale = 1 + Math.sin(pu.pulse) * 0.14;
       const color = pu.kind === 'heal' ? '#4ade80' : '#facc15';
-      drawGlowCircle(ctx, pu.x, pu.y, pu.radius * scale, color, 1.5, 0.24);
+      drawGlowCircle(ctx, pu.x, pu.y, pu.radius * scale, color, 1.65, 0.85);
       ctx.save();
       ctx.fillStyle = '#090b14';
       ctx.font = '900 22px "Inter", system-ui, sans-serif';
@@ -470,10 +495,9 @@ export class BallBattleSim implements Simulation {
       ctx.restore();
     }
 
-    for (const f of this.fighters) {
-      if (!f.alive) continue;
-
-      if (f.trail.length > 1) {
+    const denseMode = this.fighters.length > 24;
+    for (const f of this.aliveFighters) {
+      if (!denseMode && f.trail.length > 1) {
         ctx.save();
         ctx.strokeStyle = f.color;
         ctx.lineCap = 'round';
@@ -489,82 +513,88 @@ export class BallBattleSim implements Simulation {
         ctx.restore();
       }
 
-      ctx.save();
       if (f.boostTimer > 0) {
+        ctx.save();
         ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 5;
+        ctx.lineWidth = 4;
         ctx.setLineDash([12, 8]);
         ctx.beginPath();
-        ctx.arc(f.x, f.y, f.radius + 9, this.elapsed * 5, this.elapsed * 5 + Math.PI * 2);
+        ctx.arc(f.x, f.y, f.radius + 7, this.elapsed * 5, this.elapsed * 5 + Math.PI * 2);
         ctx.stroke();
-        ctx.setLineDash([]);
+        ctx.restore();
       }
 
-      drawGlowCircle(ctx, f.x, f.y, f.radius, f.flash > 0.35 ? '#ffffff' : f.color, 1.38, f.flash > 0.1 ? 0.35 : 0.2);
+      drawGlowCircle(ctx, f.x, f.y, f.radius, f.flash > 0.35 ? '#ffffff' : f.color, 1.4, f.flash > 0.1 ? 0.95 : 0.65);
 
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
-      ctx.stroke();
+      if (!denseMode || f.radius >= 20) {
+        ctx.save();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
+        ctx.stroke();
 
-      ctx.fillStyle = '#070912';
-      ctx.font = `900 ${Math.round(f.radius * 0.62)}px "Inter", system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(Math.max(0, Math.ceil(f.hp))), f.x, f.y + 1);
-      ctx.restore();
+        ctx.fillStyle = '#070912';
+        ctx.font = `900 ${Math.round(f.radius * 0.6)}px "Inter", system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(Math.max(0, Math.ceil(f.hp))), f.x, f.y + 1);
+        ctx.restore();
+      }
     }
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
+    ctx.restore();
 
-    const alive = this.fighters.filter((f) => f.alive);
+    const alive = this.aliveFighters;
     const subtitle =
       alive.length === 1
         ? `WINNER: ORB #${alive[0].id} (${alive[0].kills} KO)`
         : `${alive.length} / ${this.fighters.length} REMAINING`;
     drawTitleBanner(ctx, 1080, this.config.titleText, this.palette, subtitle);
 
-    ctx.save();
-    const cols = Math.min(4, this.fighters.length);
-    const cardW = 200;
-    const cardH = 44;
-    const gap = 14;
-    const rows = Math.ceil(this.fighters.length / cols);
-    const startY = 1465;
+    if (this.fighters.length <= 12) {
+      ctx.save();
+      const cols = Math.min(4, this.fighters.length);
+      const cardW = 200;
+      const cardH = 44;
+      const gap = 14;
+      const rows = Math.ceil(this.fighters.length / cols);
+      const startY = 1465;
 
-    for (let idx = 0; idx < this.fighters.length; idx++) {
-      const f = this.fighters[idx];
-      const row = Math.floor(idx / cols);
-      const col = idx % cols;
-      const itemsInRow = row === rows - 1 ? this.fighters.length - row * cols : cols;
-      const totalRowW = itemsInRow * cardW + (itemsInRow - 1) * gap;
-      const x = (1080 - totalRowW) / 2 + col * (cardW + gap);
-      const y = startY + row * (cardH + 10);
+      for (let idx = 0; idx < this.fighters.length; idx++) {
+        const f = this.fighters[idx];
+        const row = Math.floor(idx / cols);
+        const col = idx % cols;
+        const itemsInRow = row === rows - 1 ? this.fighters.length - row * cols : cols;
+        const totalRowW = itemsInRow * cardW + (itemsInRow - 1) * gap;
+        const x = (1080 - totalRowW) / 2 + col * (cardW + gap);
+        const y = startY + row * (cardH + 10);
 
-      ctx.globalAlpha = f.alive ? 1 : 0.35;
-      drawRoundRectPath(ctx, x, y, cardW, cardH, 12);
-      ctx.fillStyle = 'rgba(6, 8, 20, 0.72)';
-      ctx.fill();
-      ctx.strokeStyle = f.alive ? f.color : 'rgba(255,255,255,0.15)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+        ctx.globalAlpha = f.alive ? 1 : 0.35;
+        drawRoundRectPath(ctx, x, y, cardW, cardH, 12);
+        ctx.fillStyle = 'rgba(6, 8, 20, 0.72)';
+        ctx.fill();
+        ctx.strokeStyle = f.alive ? f.color : 'rgba(255,255,255,0.15)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
 
-      const hpFrac = clamp(f.hp / f.maxHp, 0, 1);
-      drawRoundRectPath(ctx, x + 4, y + cardH - 10, (cardW - 8) * hpFrac, 6, 3);
-      ctx.fillStyle = f.color;
-      ctx.fill();
+        const hpFrac = clamp(f.hp / f.maxHp, 0, 1);
+        drawRoundRectPath(ctx, x + 4, y + cardH - 10, (cardW - 8) * hpFrac, 6, 3);
+        ctx.fillStyle = f.color;
+        ctx.fill();
 
-      ctx.fillStyle = this.palette.text;
-      ctx.font = '800 20px "Inter", system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`#${f.id}`, x + 12, y + 18);
-      ctx.textAlign = 'right';
-      ctx.fillText(f.alive ? `${Math.ceil(f.hp)}` : 'KO', x + cardW - 12, y + 18);
+        ctx.fillStyle = this.palette.text;
+        ctx.font = '800 20px "Inter", system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`#${f.id}`, x + 12, y + 18);
+        ctx.textAlign = 'right';
+        ctx.fillText(f.alive ? `${Math.ceil(f.hp)}` : 'KO', x + cardW - 12, y + 18);
+      }
+      ctx.restore();
     }
-    ctx.restore();
 
     ctx.restore();
   }
