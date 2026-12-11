@@ -1,12 +1,11 @@
-import { getPalette, type ColorPalette } from '../engine/palettes';
-import { clamp, nearestPointOnSegment } from '../engine/physics';
+import { clamp } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
   CameraFX,
-  drawGlowCircle,
+  drawGlossyFlagOrb,
+  drawMatteStudioBackdrop,
   drawRoundRectPath,
-  drawStudioBackground,
-  drawTitleBanner,
+  FLAG_TEAMS,
   renderFloatingLabels,
   renderParticles,
   spawnParticles,
@@ -17,290 +16,357 @@ import {
 } from './renderHelpers';
 import type { AudioTriggerFn, SimConfig, Simulation } from './types';
 
-interface TrailPoint {
-  x: number;
-  y: number;
-  age: number;
-}
-
-interface LightAgent {
-  id: number;
-  x: number;
-  y: number;
-  angle: number;
-  speed: number;
-  color: string;
-  alive: boolean;
-  turnBias: number;
-  steerTimer: number;
-  trail: TrailPoint[];
-  sampleDist: number;
-}
-
 const CX = 540;
-const CY = 960;
-const ARENA_HALF_W = 435;
-const ARENA_HALF_H = 540;
-const CIRCLE_R = 440;
+const CY = 1000;
+const ARENA_R = 425;
+const ANCHOR_COUNT = 128;
+
+interface FlagContender {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  teamIdx: number;
+  color: string;
+  name: string;
+  alive: boolean;
+  anchorCount: number;
+  flash: number;
+}
+
+const TEAM_COLORS = [
+  '#ef4444', // Spain/red
+  '#3b82f6', // France/blue
+  '#22c55e', // Brazil/green
+  '#eab308', // Germany/gold
+  '#f97316', // India/orange
+  '#a855f7', // purple
+  '#06b6d4', // Argentina/cyan
+  '#ec4899', // pink
+  '#10b981', // Nigeria
+  '#f43f5e', // Japan
+  '#84cc16', // lime
+  '#60a5fa', // Korea
+];
 
 export class LineArenaSim implements Simulation {
   public readonly id = 'lineArena';
   private rng = new SeededRandom(1);
   private config!: SimConfig;
-  private palette!: ColorPalette;
   private fx = new CameraFX();
 
-  private agents: LightAgent[] = [];
+  private contenders: FlagContender[] = [];
+  private anchorOwner = new Int16Array(ANCHOR_COUNT);
+  private anchorX = new Float32Array(ANCHOR_COUNT);
+  private anchorY = new Float32Array(ANCHOR_COUNT);
+
+  private aliveCount = 4;
+  private elapsed = 0;
+  private noteStep = 0;
+  private winnerIdx = -1;
+  private outroTimer = 0;
+  private stealGraceTimer = 0;
+
   private particles: Particle[] = [];
   private labels: FloatingLabel[] = [];
-  private noteStep = 0;
-  private pulse = 0;
-  private elapsed = 0;
-  private shrinkScale = 1;
-  private winAnnounced = false;
-  private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
-    this.palette = getPalette(config.palette);
     this.fx.reset();
-    this.agents = [];
     this.particles = [];
     this.labels = [];
-    this.noteStep = 0;
-    this.pulse = 0;
     this.elapsed = 0;
-    this.shrinkScale = 1;
-    this.winAnnounced = false;
+    this.noteStep = 0;
+    this.winnerIdx = -1;
     this.outroTimer = 0;
+    this.stealGraceTimer = 0;
 
-    const count = clamp(Math.round(Number(config.ballCount ?? 6)), 2, 24);
-    const baseSpeed = 340 * clamp(config.speed, 0.4, 2.2);
-    const spawnR = 270;
+    const count = clamp(Math.round(Number(config.ballCount ?? 4)), 2, 12);
+    this.aliveCount = count;
+    const radius = count > 8 ? 34 : count > 5 ? 38 : 44;
+    const speedMult = clamp(Number(config.speed ?? 1), 0.4, 2.5);
 
+    this.contenders = [];
     for (let i = 0; i < count; i++) {
-      const slot = (i / count) * Math.PI * 2 + this.rng.range(-0.1, 0.1);
-      const x = CX + Math.cos(slot) * spawnR;
-      const y = CY + Math.sin(slot) * spawnR;
-      const aimCenter = Math.atan2(CY - y, CX - x) + this.rng.range(-0.65, 0.65);
-
-      this.agents.push({
-        id: i + 1,
-        x,
-        y,
-        angle: aimCenter,
-        speed: baseSpeed * this.rng.range(0.95, 1.05),
-        color: this.palette.colors[i % this.palette.colors.length],
+      const a = (i / count) * Math.PI * 2 - Math.PI * 0.75;
+      const dist = 215;
+      const moveA = a + this.rng.range(1.1, 2.1);
+      const sp = (310 + this.rng.range(20, 110)) * speedMult;
+      const teamIdx = (i + Math.floor(this.rng.next() * 2)) % FLAG_TEAMS.length;
+      const spec = FLAG_TEAMS[teamIdx];
+      this.contenders.push({
+        x: CX + Math.cos(a) * dist,
+        y: CY + Math.sin(a) * dist,
+        vx: Math.cos(moveA) * sp,
+        vy: Math.sin(moveA) * sp,
+        radius,
+        teamIdx,
+        color: TEAM_COLORS[i % TEAM_COLORS.length],
+        name: spec.name,
         alive: true,
-        turnBias: this.rng.chance(0.5) ? 1 : -1,
-        steerTimer: this.rng.range(0.2, 0.8),
-        trail: [{ x, y, age: 0 }],
-        sampleDist: 0,
+        anchorCount: 0,
+        flash: 0,
       });
+    }
+
+    // Divide circumference anchors symmetrically into equal contender wedges
+    for (let a = 0; a < ANCHOR_COUNT; a++) {
+      const ang = (a / ANCHOR_COUNT) * Math.PI * 2 - Math.PI * 0.75;
+      this.anchorX[a] = CX + Math.cos(ang) * (ARENA_R - 4);
+      this.anchorY[a] = CY + Math.sin(ang) * (ARENA_R - 4);
+      const owner = Math.min(count - 1, Math.floor((a / ANCHOR_COUNT) * count));
+      this.anchorOwner[a] = owner;
+    }
+    this.recountAnchors();
+  }
+
+  private recountAnchors(): void {
+    for (const c of this.contenders) c.anchorCount = 0;
+    for (let a = 0; a < ANCHOR_COUNT; a++) {
+      const o = this.anchorOwner[a];
+      if (o >= 0 && o < this.contenders.length) {
+        this.contenders[o].anchorCount++;
+      }
     }
   }
 
   isFinished(): boolean {
-    return this.winAnnounced && this.outroTimer >= 1.5;
+    return this.winnerIdx >= 0 && this.outroTimer >= 1.5;
   }
 
-  private isInsideArena(x: number, y: number, margin = 12): boolean {
-    const isCircle = String(this.config.arenaShape ?? 'box') === 'circle';
-    if (isCircle) {
-      return Math.hypot(x - CX, y - CY) < CIRCLE_R * this.shrinkScale - margin;
-    }
-    const hw = ARENA_HALF_W * this.shrinkScale;
-    const hh = ARENA_HALF_H * this.shrinkScale;
-    return (
-      x > CX - hw + margin &&
-      x < CX + hw - margin &&
-      y > CY - hh + margin &&
-      y < CY + hh - margin
-    );
-  }
-
-  private isPointNearAnyTrail(x: number, y: number, self: LightAgent, threshold: number): boolean {
-    const threshSq = threshold * threshold;
-    for (const other of this.agents) {
-      if (!other.alive) continue;
-      const skipTail = other.id === self.id ? 8 : 0;
-      const limit = other.trail.length - 1 - skipTail;
-      for (let i = 0; i < limit; i++) {
-        const p1 = other.trail[i];
-        const p2 = other.trail[i + 1];
-        const nearest = nearestPointOnSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-        const dx = x - nearest.x;
-        const dy = y - nearest.y;
-        if (dx * dx + dy * dy < threshSq) return true;
+  private checkEliminations(audioTrigger: AudioTriggerFn): void {
+    let alive = 0;
+    let survivor = -1;
+    for (let i = 0; i < this.contenders.length; i++) {
+      const c = this.contenders[i];
+      if (c.alive && c.anchorCount <= 0) {
+        c.alive = false;
+        this.fx.addShake(9);
+        spawnParticles(
+          this.particles,
+          c.x,
+          c.y,
+          c.color,
+          26,
+          () => this.rng.next(),
+          140,
+          440,
+          4,
+          9,
+          0.75
+        );
+        audioTrigger({
+          type: 'eliminate',
+          intensity: 0.92,
+          noteIndex: ++this.noteStep,
+          pan: clamp((c.x - CX) / ARENA_R, -0.8, 0.8),
+        });
+      }
+      if (c.alive) {
+        alive++;
+        survivor = i;
       }
     }
-    return false;
-  }
+    this.aliveCount = alive;
 
-  private eliminate(agent: LightAgent, audioTrigger: AudioTriggerFn): void {
-    if (!agent.alive) return;
-    agent.alive = false;
-    this.pulse = 0.85;
-    this.noteStep++;
-    this.fx.addShake(9);
-
-    spawnParticles(
-      this.particles,
-      agent.x,
-      agent.y,
-      agent.color,
-      24,
-      () => this.rng.next(),
-      140,
-      540,
-      3.5,
-      8.5,
-      0.75
-    );
-
-    this.labels.push({
-      x: clamp(agent.x, 180, 900),
-      y: clamp(agent.y, 440, 1460),
-      vy: -85,
-      text: `DEREZZED #${agent.id}`,
-      color: agent.color,
-      size: 34,
-      life: 0.95,
-      maxLife: 0.95,
-    });
-
-    audioTrigger({
-      type: 'eliminate',
-      profile: 'arena',
-      intensity: 0.95,
-      noteIndex: this.noteStep,
-      pan: clamp((agent.x - CX) / 430, -0.85, 0.85),
-    });
+    if (alive === 1 && this.winnerIdx < 0 && survivor >= 0) {
+      this.winnerIdx = survivor;
+      const win = this.contenders[survivor];
+      // Claim all 100% remaining rim lines cleanly for winner!
+      for (let a = 0; a < ANCHOR_COUNT; a++) this.anchorOwner[a] = survivor;
+      this.recountAnchors();
+      this.fx.triggerSlowMo(0.65, 0.42);
+      this.fx.addShake(14);
+      audioTrigger({ type: 'win', intensity: 1, noteIndex: this.noteStep + 5, pan: 0 });
+      spawnParticles(this.particles, win.x, win.y, '#fde047', 40, () => this.rng.next(), 180, 560, 4, 10, 1.1);
+      this.labels.push({
+        x: CX,
+        y: CY,
+        vy: -45,
+        text: `${win.name.toUpperCase()} SURVIVES!`,
+        color: '#fde047',
+        size: 56,
+        life: 1.6,
+        maxLife: 1.6,
+      });
+    }
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
     this.elapsed += dt;
-    if (this.winAnnounced) {
+    if (this.winnerIdx >= 0) {
       this.outroTimer += dt;
-    } else if (this.elapsed > 9) {
-      this.shrinkScale = clamp(1 - (this.elapsed - 9) * 0.032, 0.42, 1);
     }
 
     const effDt = this.fx.step(dt, () => this.rng.next());
-    this.pulse = Math.max(0, this.pulse - dt * 3);
-    const agility = clamp(Number(this.config.turnAgility ?? 3.6), 1.5, 6.5);
-    const trailLife = clamp(Number(this.config.trailDuration ?? 5.5), 1.5, 12.0);
-    const allowWrap = Boolean(this.config.allowWrap ?? false);
-    const isCircle = String(this.config.arenaShape ?? 'box') === 'circle';
+    const speedMult = clamp(Number(this.config.speed ?? 1), 0.4, 2.5);
+    const baseGravity = clamp(Number(this.config.gravity ?? 0.5), 0, 2) * 140;
 
-    for (const a of this.agents) {
-      if (!a.alive) continue;
+    for (const c of this.contenders) {
+      if (!c.alive) continue;
+      if (c.flash > 0) c.flash = Math.max(0, c.flash - dt * 5);
 
-      for (const pt of a.trail) pt.age += effDt;
-      while (a.trail.length > 2 && (a.trail[0].age > trailLife || a.trail.length > 120)) {
-        a.trail.shift();
+      c.vy += baseGravity * effDt;
+      c.vx += this.rng.range(-40, 40) * effDt;
+      c.vy += this.rng.range(-40, 40) * effDt;
+
+      const sp = Math.hypot(c.vx, c.vy);
+      const targetSp = 360 * speedMult;
+      if (sp > 1e-3) {
+        const adj = sp + (targetSp - sp) * Math.min(1, dt * 1.5);
+        c.vx = (c.vx / sp) * adj;
+        c.vy = (c.vy / sp) * adj;
       }
 
-      a.steerTimer -= effDt;
-      if (a.steerTimer <= 0) {
-        a.turnBias = this.rng.chance(0.5) ? 1 : -1;
-        a.steerTimer = this.rng.range(0.35, 1.1);
-      }
+      c.x += c.vx * effDt;
+      c.y += c.vy * effDt;
 
-      const lookDist = 85;
-      const aheadX = a.x + Math.cos(a.angle) * lookDist;
-      const aheadY = a.y + Math.sin(a.angle) * lookDist;
-      const dangerAhead =
-        (!allowWrap && !this.isInsideArena(aheadX, aheadY, 22)) ||
-        this.isPointNearAnyTrail(aheadX, aheadY, a, 24);
+      // Rim bounce claims adjacent perimeter anchors (aggressive territory warfare!)
+      const dx = c.x - CX;
+      const dy = c.y - CY;
+      const dist = Math.hypot(dx, dy);
+      if (dist + c.radius > ARENA_R && dist > 1e-4) {
+        const nx = dx / dist;
+        const ny = dy / dist;
+        c.x = CX + nx * (ARENA_R - c.radius);
+        c.y = CY + ny * (ARENA_R - c.radius);
+        const dot = c.vx * nx + c.vy * ny;
+        if (dot > 0) {
+          c.vx -= 2 * dot * nx;
+          c.vy -= 2 * dot * ny;
+          c.vx += -ny * this.rng.range(-65, 65);
+          c.vy += nx * this.rng.range(-65, 65);
+        }
 
-      if (dangerAhead) {
-        const leftAngle = a.angle - 0.6;
-        const rightAngle = a.angle + 0.6;
-        const lx = a.x + Math.cos(leftAngle) * lookDist;
-        const ly = a.y + Math.sin(leftAngle) * lookDist;
-        const rx = a.x + Math.cos(rightAngle) * lookDist;
-        const ry = a.y + Math.sin(rightAngle) * lookDist;
-        const leftSafe = (allowWrap || this.isInsideArena(lx, ly, 20)) && !this.isPointNearAnyTrail(lx, ly, a, 22);
-        const rightSafe = (allowWrap || this.isInsideArena(rx, ry, 20)) && !this.isPointNearAnyTrail(rx, ry, a, 22);
-
-        if (leftSafe && !rightSafe) a.angle -= agility * effDt * 1.35;
-        else if (rightSafe && !leftSafe) a.angle += agility * effDt * 1.35;
-        else a.angle += a.turnBias * agility * effDt * 1.35;
-      } else {
-        a.angle += a.turnBias * 0.45 * agility * 0.35 * effDt;
-      }
-
-      const moveDist = a.speed * effDt;
-      a.x += Math.cos(a.angle) * moveDist;
-      a.y += Math.sin(a.angle) * moveDist;
-      a.sampleDist += moveDist;
-
-      if (a.sampleDist >= 10) {
-        a.trail.push({ x: a.x, y: a.y, age: 0 });
-        a.sampleDist = 0;
-      }
-
-      if (!this.isInsideArena(a.x, a.y, 10)) {
-        if (allowWrap && this.elapsed < 18) {
-          const hw = ARENA_HALF_W * this.shrinkScale;
-          const hh = ARENA_HALF_H * this.shrinkScale;
-          const cr = CIRCLE_R * this.shrinkScale;
-          if (isCircle) {
-            const dx = a.x - CX;
-            const dy = a.y - CY;
-            const d = Math.hypot(dx, dy) || 1;
-            a.x = CX - (dx / d) * (cr - 18);
-            a.y = CY - (dy / d) * (cr - 18);
-          } else {
-            if (a.x < CX - hw + 10) a.x = CX + hw - 14;
-            else if (a.x > CX + hw - 10) a.x = CX - hw + 14;
-            if (a.y < CY - hh + 10) a.y = CY + hh - 14;
-            else if (a.y > CY + hh - 10) a.y = CY - hh + 14;
+        // Claim nearby anchors along the rim where the orb struck!
+        if (this.winnerIdx < 0) {
+          const hitAng = Math.atan2(ny, nx);
+          const normHit = ((hitAng + Math.PI * 0.75) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+          const centerAnchor = Math.floor((normHit / (Math.PI * 2)) * ANCHOR_COUNT);
+          const ci = this.contenders.indexOf(c);
+          let stole = 0;
+          const reach = this.elapsed > 14 ? 7 : 4;
+          for (let off = -reach; off <= reach; off++) {
+            const idx = (centerAnchor + off + ANCHOR_COUNT) % ANCHOR_COUNT;
+            if (this.anchorOwner[idx] !== ci) {
+              this.anchorOwner[idx] = ci;
+              stole++;
+            }
           }
-          a.trail.push({ x: a.x, y: a.y, age: 0 });
-          this.noteStep++;
-          audioTrigger({
-            type: 'clash',
-            profile: 'arena',
-            intensity: 0.45,
-            noteIndex: this.noteStep,
-            pan: clamp((a.x - CX) / 430, -0.85, 0.85),
-          });
-        } else {
-          this.eliminate(a, audioTrigger);
-          continue;
+          if (stole > 0) {
+            c.flash = 0.75;
+            this.recountAnchors();
+            audioTrigger({
+              type: 'bounce',
+              intensity: 0.45,
+              noteIndex: ++this.noteStep,
+              pan: clamp(dx / ARENA_R, -0.8, 0.8),
+            });
+            this.checkEliminations(audioTrigger);
+          }
         }
       }
+    }
 
-      if (this.isPointNearAnyTrail(a.x, a.y, a, 12)) {
-        this.eliminate(a, audioTrigger);
+    // Orb-to-orb collisions: dominant or faster orb steals rival territory lines!
+    for (let i = 0; i < this.contenders.length; i++) {
+      const a = this.contenders[i];
+      if (!a.alive) continue;
+      for (let j = i + 1; j < this.contenders.length; j++) {
+        const b = this.contenders[j];
+        if (!b.alive) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minD = a.radius + b.radius;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > 0.001 && dSq < minD * minD) {
+          const d = Math.sqrt(dSq);
+          const nx = dx / d;
+          const ny = dy / d;
+          const overlap = (minD - d) * 0.5;
+          a.x -= nx * overlap;
+          a.y -= ny * overlap;
+          b.x += nx * overlap;
+          b.y += ny * overlap;
+
+          const rvx = b.vx - a.vx;
+          const rvy = b.vy - a.vy;
+          const vDotN = rvx * nx + rvy * ny;
+          if (vDotN < 0) {
+            a.vx += vDotN * nx;
+            a.vy += vDotN * ny;
+            b.vx -= vDotN * nx;
+            b.vy -= vDotN * ny;
+          }
+
+          if (this.winnerIdx < 0) {
+            const spA = Math.hypot(a.vx, a.vy);
+            const spB = Math.hypot(b.vx, b.vy);
+            const taker = spA >= spB ? i : j;
+            const loser = taker === i ? j : i;
+            let stolen = 0;
+            const maxSteal = this.elapsed > 18 ? 10 : 5;
+            for (let k = 0; k < ANCHOR_COUNT && stolen < maxSteal; k++) {
+              const idx = (k * 7 + this.noteStep) % ANCHOR_COUNT;
+              if (this.anchorOwner[idx] === loser) {
+                this.anchorOwner[idx] = taker;
+                stolen++;
+              }
+            }
+            if (stolen > 0) {
+              this.contenders[taker].flash = 1;
+              this.recountAnchors();
+              audioTrigger({
+                type: 'clash',
+                intensity: 0.72,
+                noteIndex: ++this.noteStep,
+                pan: clamp((a.x - CX) / ARENA_R, -0.8, 0.8),
+              });
+              this.checkEliminations(audioTrigger);
+            }
+          }
+        }
       }
     }
 
-    const alive = this.agents.filter((ag) => ag.alive);
-    if (alive.length <= 1 && !this.winAnnounced) {
-      this.winAnnounced = true;
-      this.fx.addShake(15);
-      this.fx.triggerSlowMo(0.65, 0.4);
-      const champ = alive[0];
-      if (champ) {
-        this.labels.push({
-          x: CX,
-          y: CY,
-          vy: -35,
-          text: `WINNER #${champ.id}!`,
-          color: champ.color,
-          size: 60,
-          life: 2.0,
-          maxLife: 2.0,
-        });
+    // Sudden death sweep boost if match runs past 22s
+    if (this.winnerIdx < 0 && this.aliveCount > 1 && this.elapsed > 20) {
+      this.stealGraceTimer += dt;
+      if (this.stealGraceTimer >= 0.45) {
+        this.stealGraceTimer = 0;
+        let leader = -1;
+        let weakest = -1;
+        let maxA = -1;
+        let minA = 9999;
+        for (let i = 0; i < this.contenders.length; i++) {
+          const c = this.contenders[i];
+          if (!c.alive) continue;
+          if (c.anchorCount > maxA) {
+            maxA = c.anchorCount;
+            leader = i;
+          }
+          if (c.anchorCount < minA) {
+            minA = c.anchorCount;
+            weakest = i;
+          }
+        }
+        if (leader >= 0 && weakest >= 0 && leader !== weakest) {
+          let moved = 0;
+          for (let a = 0; a < ANCHOR_COUNT && moved < 5; a++) {
+            if (this.anchorOwner[a] === weakest) {
+              this.anchorOwner[a] = leader;
+              moved++;
+            }
+          }
+          this.recountAnchors();
+          this.checkEliminations(audioTrigger);
+        }
       }
-      audioTrigger({ type: 'win', profile: 'arena', intensity: 1, noteIndex: this.noteStep + 4, pan: 0 });
     }
 
-    stepParticles(this.particles, effDt, 120);
+    stepParticles(this.particles, effDt, 140);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -310,80 +376,131 @@ export class LineArenaSim implements Simulation {
       ctx.scale(width / 1080, height / 1920);
     }
 
-    drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
+    drawMatteStudioBackdrop(ctx, 1080, 1920, '#300b35', '#741e19', 'rgba(88, 28, 135, 0.25)', 0);
 
     ctx.save();
     this.fx.applyShake(ctx);
 
-    const isCircle = String(this.config.arenaShape ?? 'box') === 'circle';
-    const shrinking = this.shrinkScale < 0.99;
-    const hw = ARENA_HALF_W * this.shrinkScale;
-    const hh = ARENA_HALF_H * this.shrinkScale;
-    const cr = CIRCLE_R * this.shrinkScale;
-
+    // 1. Arena Disc + Clipped Web-Fan Territory Rays (batched per contender!)
     ctx.save();
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = shrinking ? '#ff3b6b' : this.palette.border;
-    ctx.fillStyle = 'rgba(255,255,255,0.025)';
-    if (isCircle) {
-      ctx.beginPath();
-      ctx.arc(CX, CY, cr, 0, Math.PI * 2);
-    } else {
-      drawRoundRectPath(ctx, CX - hw, CY - hh, hw * 2, hh * 2, 32);
-    }
+    ctx.beginPath();
+    ctx.arc(CX, CY, ARENA_R, 0, Math.PI * 2);
+    ctx.fillStyle = '#180c36';
     ctx.fill();
+    ctx.clip();
+
+    ctx.lineWidth = 2.4;
+    ctx.globalAlpha = 0.72;
+    for (let i = 0; i < this.contenders.length; i++) {
+      const c = this.contenders[i];
+      if (!c.alive && this.winnerIdx !== i) continue;
+      ctx.strokeStyle = c.color;
+      ctx.beginPath();
+      for (let a = 0; a < ANCHOR_COUNT; a++) {
+        if (this.anchorOwner[a] !== i) continue;
+        ctx.moveTo(this.anchorX[a], this.anchorY[a]);
+        ctx.lineTo(c.x, c.y);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    // Metallic parchment arena rim
+    ctx.save();
+    ctx.lineWidth = 14;
+    ctx.strokeStyle = '#c8bdab';
+    ctx.beginPath();
+    ctx.arc(CX, CY, ARENA_R, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
 
-    for (const a of this.agents) {
-      if (!a.alive) continue;
-      if (a.trail.length > 1) {
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = a.color;
-
-        ctx.globalAlpha = 0.25;
-        ctx.lineWidth = 18;
-        ctx.beginPath();
-        ctx.moveTo(a.trail[0].x, a.trail[0].y);
-        for (let i = 1; i < a.trail.length; i++) {
-          const prev = a.trail[i - 1];
-          const cur = a.trail[i];
-          if (Math.hypot(cur.x - prev.x, cur.y - prev.y) > 120) ctx.moveTo(cur.x, cur.y);
-          else ctx.lineTo(cur.x, cur.y);
-        }
-        ctx.stroke();
-
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = 9;
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      drawGlowCircle(ctx, a.x, a.y, 13, a.color, 1.75, 0.85);
-      ctx.save();
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(a.x, a.y, 8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+    // 2. Contender Flag Orbs
+    for (const c of this.contenders) {
+      if (!c.alive) continue;
+      drawGlossyFlagOrb(ctx, c.x, c.y, c.radius, c.teamIdx, c.flash > 0.2 ? '#ffffff' : c.color, true);
     }
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
     ctx.restore();
 
-    const aliveCount = this.agents.filter((a) => a.alive).length;
-    drawTitleBanner(
-      ctx,
-      1080,
-      this.config.titleText,
-      this.palette,
-      aliveCount === 1
-        ? `CHAMPION: TRAIL #${this.agents.find((a) => a.alive)?.id}`
-        : `ALIVE: ${aliveCount} / ${this.agents.length}`
-    );
+    // 3. Top Header: Bold Outlined Hook Title + Stacked Multi-Color % Dominance Bar
+    const title = this.config.titleText?.trim() || 'WHICH FLAG SURVIVES?';
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 66px Impact, "Arial Black", "Inter", sans-serif';
+    ctx.lineWidth = 11;
+    ctx.strokeStyle = '#09090b';
+    ctx.strokeText(title.toUpperCase(), CX, 200, 960);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText(title.toUpperCase(), CX, 200, 960);
+
+    // Find leader
+    let leader = this.contenders[0];
+    for (const c of this.contenders) {
+      if (c.anchorCount > (leader?.anchorCount ?? -1)) leader = c;
+    }
+
+    ctx.font = '800 24px "Inter", system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = leader?.color ?? '#fde047';
+    ctx.fillText(`${(leader?.name ?? 'TEAM').toUpperCase()} LEADS`, 94, 278);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(`${this.aliveCount} LEFT`, 986, 278);
+
+    // Stacked percentage pill bar
+    const barX = 94;
+    const barY = 300;
+    const barW = 892;
+    const barH = 38;
+    drawRoundRectPath(ctx, barX, barY, barW, barH, 19);
+    ctx.save();
+    ctx.clip();
+    let curX = barX;
+    ctx.textAlign = 'center';
+    ctx.font = '800 21px "Inter", system-ui, sans-serif';
+    for (const c of this.contenders) {
+      if (c.anchorCount <= 0) continue;
+      const frac = c.anchorCount / ANCHOR_COUNT;
+      const segW = frac * barW;
+      ctx.fillStyle = c.color;
+      ctx.fillRect(curX, barY, segW + 1, barH);
+      if (segW > 52) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(`${Math.round(frac * 100)}%`, curX + segW * 0.5, barY + barH * 0.5 + 1);
+      }
+      curX += segW;
+    }
+    ctx.restore();
+
+    // 4. Bottom Team Strip + Engagement CTA
+    const spacing = Math.min(220, 900 / Math.max(1, this.contenders.length));
+    const startX = CX - ((this.contenders.length - 1) * spacing) / 2;
+    const rowY = 1525;
+    ctx.textAlign = 'left';
+    for (let i = 0; i < this.contenders.length; i++) {
+      const c = this.contenders[i];
+      const rx = startX + i * spacing - 50;
+      ctx.globalAlpha = c.alive ? 1 : 0.35;
+      drawGlossyFlagOrb(ctx, rx, rowY, 22, c.teamIdx, c.color, false);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 23px "Inter", system-ui, sans-serif';
+      ctx.fillText(c.name, rx + 30, rowY - 8, spacing - 50);
+      ctx.fillStyle = c.color;
+      ctx.font = '800 20px "Inter", system-ui, sans-serif';
+      const pct = Math.round((c.anchorCount / ANCHOR_COUNT) * 100);
+      ctx.fillText(c.alive ? `${pct}%` : 'OUT', rx + 30, rowY + 18);
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.font = '700 26px "Inter", system-ui, sans-serif';
+    ctx.fillText('Comment your pick', CX, 1625);
+    ctx.restore();
 
     ctx.restore();
   }

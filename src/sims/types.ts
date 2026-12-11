@@ -5,7 +5,8 @@ export type SoundProfile =
   | 'bubble'
   | 'asmr'
   | 'piano'
-  | 'spiral';
+  | 'spiral'
+  | 'muffle';
 
 export type AudioEventType =
   | 'bounce'
@@ -23,7 +24,8 @@ export type AudioEventType =
   | 'snap'
   | 'piano'
   | 'double'
-  | 'spiral';
+  | 'spiral'
+  | 'muffle';
 
 export interface AudioTriggerPayload {
   type: AudioEventType;
@@ -35,6 +37,12 @@ export interface AudioTriggerPayload {
   pan?: number;
   /** Optional pitch shift in semitones */
   detune?: number;
+  /** Optional exact frequency in Hz (e.g. exact MIDI note for Piano Rain) */
+  customFreq?: number;
+  /** Optional note duration in seconds */
+  durationSec?: number;
+  /** Dynamic low-pass muffle toggle (for Muffled Escape) */
+  muffled?: boolean;
   /** Optional override for sound synthesis profile */
   profile?: SoundProfile;
 }

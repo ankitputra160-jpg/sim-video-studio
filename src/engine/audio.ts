@@ -163,7 +163,7 @@ export function scheduleBackgroundStep(
   arp.frequency.setValueAtTime(arpFreq, t);
 
   filter.type = 'lowpass';
-  filter.frequency.setValueAtTime(profile === 'asmr' ? 1200 : 1850, t);
+  filter.frequency.setValueAtTime(profile === 'asmr' ? 1200 : profile === 'harmonic' ? 4800 : 2200, t);
 
   const arpPeak = profile === 'asmr' ? 0.065 : 0.095;
   arpGain.gain.setValueAtTime(0.0001, t);
@@ -226,7 +226,8 @@ export function scheduleSynthVoice(
   const t = Math.max(0, time);
   const intensity = clamp(event.intensity ?? 0.78, 0.2, 1.0);
   const noteIdx = event.noteIndex ?? 0;
-  const freq = getScaleFrequency(noteIdx, scaleId, event.detune ?? 0);
+  if (event.type === 'muffle') return 0;
+  const freq = event.customFreq && event.customFreq > 20 ? event.customFreq : getScaleFrequency(noteIdx, scaleId, event.detune ?? 0);
   const profile = event.profile ?? defaultProfile;
 
   if (event.type === 'shatter' || (profile === 'glass' && event.type === 'ringBreak')) {
@@ -321,10 +322,11 @@ export function scheduleSynthVoice(
     lp.frequency.setValueAtTime(4800 * intensity + 1200, t);
     lp.frequency.exponentialRampToValueAtTime(900, t + 0.35);
 
+    const noteDur = clamp(event.durationSec ?? 0.48, 0.16, 1.4);
     const peak = 0.46 * intensity;
     gain.gain.setValueAtTime(0.0001, t);
     gain.gain.linearRampToValueAtTime(peak, t + 0.005);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.48);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + noteDur);
 
     osc1.connect(lp);
     osc2.connect(g2);
@@ -334,13 +336,14 @@ export function scheduleSynthVoice(
     lp.connect(gain);
     connectWithPan(ctx, gain, destination, event.pan);
 
+    const stopT = t + noteDur + 0.03;
     osc1.start(t);
-    osc1.stop(t + 0.5);
+    osc1.stop(stopT);
     osc2.start(t);
-    osc2.stop(t + 0.5);
+    osc2.stop(stopT);
     osc3.start(t);
-    osc3.stop(t + 0.5);
-    return 0.5;
+    osc3.stop(stopT);
+    return noteDur + 0.03;
   }
 
   if (event.type === 'double') {
@@ -593,6 +596,7 @@ export class LiveAudioEngine {
   private ctx: AudioContext | null = null;
   private masterBus: AudioNode | null = null;
   private sessionGain: GainNode | null = null;
+  private muffleFilter: BiquadFilterNode | null = null;
 
   private muted = false;
   private playing = true;
@@ -672,14 +676,30 @@ export class LiveAudioEngine {
       }
       this.sessionGain = null;
     }
+    if (this.muffleFilter && this.ctx) {
+      try {
+        this.muffleFilter.disconnect();
+      } catch {
+        // ignore
+      }
+      this.muffleFilter = null;
+    }
   }
 
   private ensureSessionGain(): AudioNode | null {
     if (!this.ctx || !this.masterBus) return null;
+    if (!this.muffleFilter) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 20000;
+      f.Q.value = 1.2;
+      f.connect(this.masterBus);
+      this.muffleFilter = f;
+    }
     if (!this.sessionGain) {
       const g = this.ctx.createGain();
       g.gain.value = 1.0;
-      g.connect(this.masterBus);
+      g.connect(this.muffleFilter);
       this.sessionGain = g;
     }
     return this.sessionGain;
@@ -748,6 +768,13 @@ export class LiveAudioEngine {
     if (!dest) return;
 
     const now = this.ctx.currentTime;
+    if (event.type === 'muffle') {
+      if (this.muffleFilter) {
+        const targetHz = event.muffled ? 310 : 19500;
+        this.muffleFilter.frequency.setTargetAtTime(targetHz, now, 0.036);
+      }
+      return;
+    }
     const prev = this.lastTriggerByType.get(event.type) ?? -1;
     // Enforce 25ms spacing per event type
     if (prev >= 0 && now - prev < MIN_LIVE_TRIGGER_SPACING) return;
@@ -792,17 +819,32 @@ export async function renderOfflineAudio(
 
   const offlineCtx = new OfflineCtx(2, frameCount, sampleRate);
   const masterBus = createMasterBus(offlineCtx, 1.0);
+  const muffleFilter = offlineCtx.createBiquadFilter();
+  muffleFilter.type = 'lowpass';
+  muffleFilter.Q.value = 1.2;
+  muffleFilter.frequency.setValueAtTime(20000, 0);
+  muffleFilter.connect(masterBus);
 
-  scheduleBackgroundBed(offlineCtx, masterBus, durationSec, scaleId, profile);
+  scheduleBackgroundBed(offlineCtx, muffleFilter, durationSec, scaleId, profile);
 
   const lastByType = new Map<string, number>();
   for (const record of events) {
     if (record.time < 0 || record.time >= durationSec) continue;
+    if (record.event.type === 'muffle') {
+      const targetHz = record.event.muffled ? 310 : 19500;
+      if (record.time <= 0.02) {
+        muffleFilter.frequency.setValueAtTime(targetHz, Math.max(0, record.time));
+      } else {
+        muffleFilter.frequency.setTargetAtTime(targetHz, record.time, 0.036);
+      }
+      continue;
+    }
+    const minSpacing = record.event.type === 'piano' ? 0.002 : 0.012;
     const prev = lastByType.get(record.event.type) ?? -1;
-    if (prev >= 0 && record.time - prev < 0.012) continue;
+    if (prev >= 0 && record.time - prev < minSpacing) continue;
     lastByType.set(record.event.type, record.time);
 
-    scheduleSynthVoice(offlineCtx, masterBus, record.time, record.event, scaleId, profile);
+    scheduleSynthVoice(offlineCtx, muffleFilter, record.time, record.event, scaleId, profile);
   }
 
   return offlineCtx.startRendering();

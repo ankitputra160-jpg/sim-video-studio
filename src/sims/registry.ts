@@ -18,7 +18,7 @@ export const COMMON_SCHEMA: ParamSchemaField[] = [
     label: 'Hook Title Text',
     type: 'text',
     category: 'visual',
-    placeholder: 'CAN IT ESCAPE? 😱',
+    placeholder: 'It only sounds right outside',
   },
   {
     key: 'palette',
@@ -55,7 +55,7 @@ export const COMMON_SCHEMA: ParamSchemaField[] = [
     label: 'Auto Safety Max Cap',
     type: 'range',
     category: 'visual',
-    min: 10,
+    min: 15,
     max: 60,
     step: 5,
     unit: 's',
@@ -91,7 +91,7 @@ export const COMMON_SCHEMA: ParamSchemaField[] = [
   },
   {
     key: 'ballCount',
-    label: 'Ball / Entity Count',
+    label: 'Ball / Contender Count',
     type: 'range',
     category: 'physics',
     min: 1,
@@ -100,288 +100,306 @@ export const COMMON_SCHEMA: ParamSchemaField[] = [
   },
 ];
 
-/**
- * Modular plugin registry (10 viral 9:16 simulations).
- * To add a new simulation:
- *   1. Create `/src/sims/myNewSim.ts` implementing `Simulation`
- *   2. Register a `SimPlugin` descriptor entry in `SIM_PLUGINS` below.
- */
 export const SIM_PLUGINS: readonly SimPlugin[] = [
   {
     id: 'ringEscape',
-    name: 'Ring Escape',
-    tagline: 'Orbs shattering rotating neon rings',
+    name: 'Muffled Escape',
+    tagline: 'Vinyl-groove rings with MUFFLED ↔ CLEAR audio filter',
     icon: '⭕',
     soundProfile: 'harmonic',
     defaultConfig: {
-      gravity: 0.75,
-      bounce: 1.02,
+      gravity: 0.72,
+      bounce: 1.0,
       speed: 1.05,
       ballCount: 1,
-      palette: 'neonCyber',
+      palette: 'sunsetPop',
       scale: 'pentatonic',
       soundProfile: 'harmonic',
-      titleText: 'CAN IT ESCAPE ALL RINGS?',
-      duration: 18,
+      titleText: 'It only sounds right outside',
+      duration: 24,
       autoDuration: true,
       maxDuration: 45,
       seed: 42069,
-      ringCount: 10,
-      gapSize: 48,
-      growthRate: 0.015,
-      trailLength: 24,
+      ringCount: 300,
+      gapSize: 54,
+      growthRate: 0.008,
+      trailLength: 18,
     },
     extraSchema: [
-      { key: 'ringCount', label: 'Ring Count', type: 'range', category: 'sim', min: 4, max: 300, step: 2 },
-      { key: 'gapSize', label: 'Ring Gap Angle', type: 'range', category: 'sim', min: 20, max: 95, step: 1, unit: '°' },
-      { key: 'growthRate', label: 'Growth Per Bounce', type: 'range', category: 'sim', min: 0, max: 0.05, step: 0.005 },
-      { key: 'trailLength', label: 'Motion Trail Length', type: 'range', category: 'sim', min: 0, max: 45, step: 1 },
+      { key: 'ringCount', label: 'Vinyl Ring Layers', type: 'range', category: 'sim', min: 12, max: 1500, step: 12 },
+      { key: 'gapSize', label: 'Gap Opening', type: 'range', category: 'sim', min: 24, max: 96, step: 2, unit: '°' },
+      { key: 'growthRate', label: 'Growth Per Bounce', type: 'range', category: 'sim', min: 0, max: 0.05, step: 0.004 },
+      { key: 'trailLength', label: 'Comet Tail Length', type: 'range', category: 'sim', min: 0, max: 24, step: 1 },
     ],
     create: () => new RingEscapeSim(),
   },
   {
     id: 'marbleRace',
     name: 'Marble Race',
-    tagline: 'Vertical obstacle track & spinners',
+    tagline: '3D-shaded wood/neon chute with spinning obstacles',
     icon: '🏁',
     soundProfile: 'asmr',
     defaultConfig: {
-      gravity: 0.9,
-      bounce: 0.78,
-      speed: 1.1,
-      ballCount: 8,
+      gravity: 0.92,
+      bounce: 0.72,
+      speed: 1.15,
+      ballCount: 6,
       palette: 'sunsetPop',
       scale: 'lydian',
       soundProfile: 'asmr',
-      titleText: 'WHICH MARBLE WINS? 🏁',
-      duration: 20,
+      titleText: 'Marble Race',
+      duration: 22,
       autoDuration: true,
       maxDuration: 45,
       seed: 1337,
-      courseLength: 'medium',
-      spinnerCount: 4,
-      showLabels: true,
+      trackTheme: 'wood',
+      ballSize: 25,
     },
     extraSchema: [
       {
-        key: 'courseLength',
-        label: 'Course Length',
+        key: 'trackTheme',
+        label: 'Track Theme',
         type: 'select',
         category: 'sim',
         options: [
-          { value: 'short', label: 'Short Sprint' },
-          { value: 'medium', label: 'Medium Track' },
-          { value: 'long', label: 'Marathon' },
+          { value: 'wood', label: 'Sunlit Wood Chute' },
+          { value: 'neon', label: 'Neon Cyber Track' },
+          { value: 'pastel', label: 'Candy Pastel Track' },
         ],
       },
-      { key: 'spinnerCount', label: 'Rotating Spinners', type: 'range', category: 'sim', min: 0, max: 10, step: 1 },
-      { key: 'showLabels', label: 'Show Marble Numbers', type: 'boolean', category: 'sim' },
+      { key: 'ballSize', label: 'Marble Size', type: 'range', category: 'sim', min: 14, max: 34, step: 1, unit: 'px' },
     ],
     create: () => new MarbleRaceSim(),
   },
   {
     id: 'ballBattle',
-    name: 'Ball Battle',
-    tagline: 'Kinetic arena clash with shrinking ring',
+    name: 'Last Orb Standing',
+    tagline: 'Flag knockout circuit + 200-orb brawl arena',
     icon: '⚔️',
     soundProfile: 'arena',
     defaultConfig: {
       gravity: 0.15,
       bounce: 1.0,
-      speed: 1.15,
-      ballCount: 6,
-      palette: 'auroraMint',
+      speed: 1.1,
+      ballCount: 8,
+      palette: 'neonCyber',
       scale: 'minorPent',
       soundProfile: 'arena',
-      titleText: 'LAST ORB STANDING WINS ⚔️',
-      duration: 20,
+      titleText: 'LAST ORB STANDING',
+      duration: 24,
       autoDuration: true,
       maxDuration: 45,
       seed: 7777,
-      arenaShape: 'circle',
-      startingHp: 100,
-      shrinkArena: true,
-      powerUps: true,
+      trackShape: 'circuit',
+      orbHp: 6,
+      ballSize: 29,
     },
     extraSchema: [
       {
-        key: 'arenaShape',
-        label: 'Arena Shape',
+        key: 'trackShape',
+        label: 'Track / Arena Mode',
         type: 'select',
         category: 'sim',
         options: [
-          { value: 'circle', label: 'Circle Arena' },
-          { value: 'roundedBox', label: 'Rounded Box' },
+          { value: 'circuit', label: 'Circuit Track (Flags)' },
+          { value: 'ring', label: 'Oval Ring Track (Flags)' },
+          { value: 'diamond', label: 'Diamond Track (Flags)' },
+          { value: 'clover', label: 'Clover Track (Flags)' },
+          { value: 'arena', label: 'Classic Brawl Arena' },
         ],
       },
-      { key: 'startingHp', label: 'Starting HP', type: 'range', category: 'sim', min: 50, max: 250, step: 10 },
-      { key: 'shrinkArena', label: 'Shrinking Arena Ring', type: 'boolean', category: 'sim' },
-      { key: 'powerUps', label: 'Spawn Power-Ups', type: 'boolean', category: 'sim' },
+      { key: 'orbHp', label: 'Brawl Arena HP', type: 'range', category: 'sim', min: 2, max: 24, step: 1 },
+      { key: 'ballSize', label: 'Orb Size', type: 'range', category: 'sim', min: 18, max: 42, step: 1, unit: 'px' },
     ],
     create: () => new BallBattleSim(),
   },
   {
     id: 'shapeMerger',
     name: 'Shape Merger',
-    tagline: 'Drop-and-merge combo container',
+    tagline: 'Spinning crusher paddles & multiplying bead chamber',
     icon: '✨',
     soundProfile: 'bubble',
     defaultConfig: {
-      gravity: 1.0,
-      bounce: 0.42,
-      speed: 1.15,
-      ballCount: 4,
+      gravity: 0.85,
+      bounce: 0.65,
+      speed: 1.1,
+      ballCount: 8,
       palette: 'candyland',
       scale: 'hirajoshi',
       soundProfile: 'bubble',
-      titleText: 'WAIT FOR THE FINAL MERGE ✨',
+      titleText: 'CAN THE CHAMBER HOLD?',
       duration: 22,
       autoDuration: true,
       maxDuration: 45,
       seed: 9001,
-      dropRate: 1.35,
-      containerWidth: 760,
-      maxTier: 9,
-      smartAim: true,
+      mergerMode: 'crusher',
+      maxBalls: 650,
+      crushPieces: 3,
     },
     extraSchema: [
-      { key: 'dropRate', label: 'Drop Rate', type: 'range', category: 'sim', min: 0.5, max: 2.5, step: 0.05, unit: '/s' },
-      { key: 'containerWidth', label: 'Container Width', type: 'range', category: 'sim', min: 580, max: 900, step: 20, unit: 'px' },
-      { key: 'maxTier', label: 'Max Evolution Tier', type: 'range', category: 'sim', min: 6, max: 10, step: 1 },
-      { key: 'smartAim', label: 'Smart Combo Aim', type: 'boolean', category: 'sim' },
+      {
+        key: 'mergerMode',
+        label: 'Simulation Mode',
+        type: 'select',
+        category: 'sim',
+        options: [
+          { value: 'crusher', label: 'Crusher Paddles (Burst)' },
+          { value: 'dropMerge', label: '2048 Polygon Merge' },
+        ],
+      },
+      { key: 'maxBalls', label: 'Burst Sphere Target', type: 'range', category: 'sim', min: 180, max: 1300, step: 50 },
+      { key: 'crushPieces', label: 'Pieces Per Crush', type: 'range', category: 'sim', min: 2, max: 5, step: 1 },
     ],
     create: () => new ShapeMergerSim(),
   },
   {
     id: 'pianoRain',
     name: 'Piano Rain',
-    tagline: 'Falling orbs playing neon piano keys',
+    tagline: '3D piano keys, synced classical songs & animated hands',
     icon: '🎹',
     soundProfile: 'piano',
     defaultConfig: {
       gravity: 0.85,
       bounce: 0.88,
-      speed: 1.05,
-      ballCount: 3,
+      speed: 1.0,
+      ballCount: 2,
       palette: 'neonCyber',
       scale: 'lydian',
       soundProfile: 'piano',
-      titleText: 'LISTEN TO THIS MELODY 🎹',
-      duration: 18,
+      titleText: '',
+      duration: 20,
       autoDuration: true,
       maxDuration: 45,
       seed: 5511,
-      keyCount: 10,
-      pegRows: 3,
-      dropRate: 2.8,
-      trailLength: 18,
+      song: 'carol',
+      showHands: true,
     },
     extraSchema: [
-      { key: 'keyCount', label: 'Piano Keys', type: 'range', category: 'sim', min: 6, max: 18, step: 1 },
-      { key: 'pegRows', label: 'Deflector Peg Rows', type: 'range', category: 'sim', min: 0, max: 5, step: 1 },
-      { key: 'dropRate', label: 'Drop Rate', type: 'range', category: 'sim', min: 1.0, max: 6.0, step: 0.2, unit: '/s' },
-      { key: 'trailLength', label: 'Trail Length', type: 'range', category: 'sim', min: 0, max: 35, step: 1 },
+      {
+        key: 'song',
+        label: 'Built-in Piece',
+        type: 'select',
+        category: 'sim',
+        options: [
+          { value: 'carol', label: 'Carol of the Bells' },
+          { value: 'furelise', label: 'Für Elise (Beethoven)' },
+          { value: 'moonlight', label: 'Moonlight Sonata' },
+        ],
+      },
+      { key: 'showHands', label: 'Animated Piano Hands', type: 'boolean', category: 'sim' },
     ],
     create: () => new PianoRainSim(),
   },
   {
     id: 'glassShatter',
-    name: 'Glass Shatter',
-    tagline: 'Heavy orb smashing crystal layers',
+    name: 'Glass Gauntlet',
+    tagline: 'Shrinking sweeper corridor vs 2048 glass blocks',
     icon: '💎',
     soundProfile: 'glass',
     defaultConfig: {
-      gravity: 0.95,
-      bounce: 0.92,
-      speed: 1.15,
-      ballCount: 2,
+      gravity: 0.9,
+      bounce: 0.95,
+      speed: 1.1,
+      ballCount: 1,
       palette: 'auroraMint',
       scale: 'pentatonic',
       soundProfile: 'glass',
-      titleText: 'CAN IT BREAK ALL GLASS? 💎',
-      duration: 16,
+      titleText: 'CAN IT REACH 2048?',
+      duration: 24,
       autoDuration: true,
       maxDuration: 45,
       seed: 2026,
-      layerCount: 14,
-      paneStrength: 2,
-      shardCount: 14,
-      orbSize: 24,
+      layerCount: 9,
+      numberRule: 'doubling',
+      endingMode: 'escapes',
+      ballSize: 19,
     },
     extraSchema: [
-      { key: 'layerCount', label: 'Glass Layers', type: 'range', category: 'sim', min: 4, max: 36, step: 1 },
-      { key: 'paneStrength', label: 'Hits Per Layer', type: 'range', category: 'sim', min: 1, max: 5, step: 1 },
-      { key: 'shardCount', label: 'Shards Per Break', type: 'range', category: 'sim', min: 6, max: 24, step: 2 },
-      { key: 'orbSize', label: 'Orb Radius', type: 'range', category: 'sim', min: 16, max: 36, step: 1, unit: 'px' },
+      { key: 'layerCount', label: 'Glass Wedge Blocks', type: 'range', category: 'sim', min: 4, max: 12, step: 1 },
+      {
+        key: 'numberRule',
+        label: 'Number Rule',
+        type: 'select',
+        category: 'sim',
+        options: [
+          { value: 'doubling', label: 'Powers of 2 (→ 2048)' },
+          { value: 'escalating', label: 'Escalating (+35 each)' },
+        ],
+      },
+      {
+        key: 'endingMode',
+        label: 'Ending Style',
+        type: 'select',
+        category: 'sim',
+        options: [
+          { value: 'escapes', label: 'Escapes Through EXIT' },
+          { value: 'pinned', label: 'Pinned by Sweeper Wall' },
+          { value: 'random', label: 'Surprise (Seeded)' },
+        ],
+      },
+      { key: 'ballSize', label: 'Orb Size', type: 'range', category: 'sim', min: 12, max: 26, step: 1, unit: 'px' },
     ],
     create: () => new GlassShatterSim(),
   },
   {
     id: 'lineArena',
     name: 'Line Arena',
-    tagline: 'Neon light-cycles dodging laser trails',
+    tagline: 'Country flags fanning & stealing laser territory lines',
     icon: '⚡',
     soundProfile: 'arena',
     defaultConfig: {
-      gravity: 0,
+      gravity: 0.2,
       bounce: 1.0,
       speed: 1.15,
-      ballCount: 6,
+      ballCount: 4,
       palette: 'neonCyber',
       scale: 'minorPent',
       soundProfile: 'arena',
-      titleText: 'WHO SURVIVES THE TRAILS? ⚡',
-      duration: 18,
+      titleText: 'WHICH FLAG SURVIVES?',
+      duration: 24,
       autoDuration: true,
       maxDuration: 45,
       seed: 8080,
-      turnAgility: 3.6,
-      trailDuration: 5.5,
-      arenaShape: 'box',
-      allowWrap: false,
+    },
+    extraSchema: [],
+    create: () => new LineArenaSim(),
+  },
+  {
+    id: 'ballDoubler',
+    name: 'Neon Doubler',
+    tagline: 'Geometric bounce ribbons & 2,000-ball swarm',
+    icon: '🔮',
+    soundProfile: 'bubble',
+    defaultConfig: {
+      gravity: 0.55,
+      bounce: 0.98,
+      speed: 1.15,
+      ballCount: 1,
+      palette: 'neonCyber',
+      scale: 'pentatonic',
+      soundProfile: 'bubble',
+      titleText: 'Will they all hit the same point?',
+      duration: 20,
+      autoDuration: true,
+      maxDuration: 45,
+      seed: 31415,
+      arenaShape: 'ellipse',
+      maxBalls: 96,
+      triggerMode: 'gate',
+      gateSpeed: 1.2,
+      ballSize: 14,
     },
     extraSchema: [
-      { key: 'turnAgility', label: 'Turn Agility', type: 'range', category: 'sim', min: 1.5, max: 6.5, step: 0.25 },
-      { key: 'trailDuration', label: 'Trail Duration', type: 'range', category: 'sim', min: 1.5, max: 12.0, step: 0.5, unit: 's' },
       {
         key: 'arenaShape',
         label: 'Arena Shape',
         type: 'select',
         category: 'sim',
         options: [
-          { value: 'box', label: 'Neon Box' },
-          { value: 'circle', label: 'Circle Arena' },
+          { value: 'ellipse', label: 'Tall Ellipse Focus' },
+          { value: 'circle', label: 'Circular Ring' },
         ],
       },
-      { key: 'allowWrap', label: 'Portal Edge Wrap', type: 'boolean', category: 'sim' },
-    ],
-    create: () => new LineArenaSim(),
-  },
-  {
-    id: 'ballDoubler',
-    name: 'Ball Doubler',
-    tagline: 'Balls multiply 1→2→4→8 on gate hits',
-    icon: '🔮',
-    soundProfile: 'bubble',
-    defaultConfig: {
-      gravity: 0.72,
-      bounce: 0.98,
-      speed: 1.1,
-      ballCount: 1,
-      palette: 'candyland',
-      scale: 'pentatonic',
-      soundProfile: 'bubble',
-      titleText: 'EVERY HIT DOUBLES THE BALLS 🔮',
-      duration: 18,
-      autoDuration: true,
-      maxDuration: 45,
-      seed: 31415,
-      maxBalls: 48,
-      triggerMode: 'gate',
-      gateSpeed: 1.2,
-      ballSize: 17,
-    },
-    extraSchema: [
       { key: 'maxBalls', label: 'Max Swarm Count', type: 'range', category: 'sim', min: 16, max: 2000, step: 16 },
       {
         key: 'triggerMode',
@@ -389,8 +407,8 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
         type: 'select',
         category: 'sim',
         options: [
-          { value: 'gate', label: 'Rotating Multiplier Gate' },
-          { value: 'wall', label: 'Any Wall Bounce' },
+          { value: 'gate', label: 'Focal Rings + Gate' },
+          { value: 'wall', label: 'Every Wall Bounce' },
         ],
       },
       { key: 'gateSpeed', label: 'Gate Rotation Speed', type: 'range', category: 'sim', min: 0.2, max: 3.0, step: 0.1 },
@@ -401,75 +419,86 @@ export const SIM_PLUGINS: readonly SimPlugin[] = [
   {
     id: 'spiralShatter',
     name: 'Spiral Shatter',
-    tagline: 'Orbs carving out a rotating neon spiral',
+    tagline: '6 geometric shapes carving a stained-glass spiral',
     icon: '🌀',
     soundProfile: 'spiral',
     defaultConfig: {
       gravity: 0.45,
       bounce: 1.0,
       speed: 1.15,
-      ballCount: 2,
-      palette: 'obsidianGold',
+      ballCount: 1,
+      palette: 'auroraMint',
       scale: 'hirajoshi',
       soundProfile: 'spiral',
-      titleText: 'WATCH IT CARVE THE SPIRAL 🌀',
-      duration: 18,
+      titleText: 'Which shape reaches the center?',
+      duration: 24,
       autoDuration: true,
       maxDuration: 45,
       seed: 6420,
-      spiralTurns: 3.8,
-      segmentHealth: 1,
-      rotSpeed: 0.9,
-      carveRadius: 18,
+      spiralTurns: 5,
+      spiralRegrow: 'regrow',
     },
     extraSchema: [
-      { key: 'spiralTurns', label: 'Spiral Turns', type: 'range', category: 'sim', min: 2.0, max: 8.0, step: 0.2 },
-      { key: 'segmentHealth', label: 'Segment Strength', type: 'range', category: 'sim', min: 1, max: 3, step: 1 },
-      { key: 'rotSpeed', label: 'Spiral Spin Speed', type: 'range', category: 'sim', min: 0.1, max: 2.5, step: 0.1 },
-      { key: 'carveRadius', label: 'Orb Radius', type: 'range', category: 'sim', min: 12, max: 28, step: 1, unit: 'px' },
+      { key: 'spiralTurns', label: 'Spiral Turns', type: 'range', category: 'sim', min: 3, max: 7, step: 1 },
+      {
+        key: 'spiralRegrow',
+        label: 'Between Attempts',
+        type: 'select',
+        category: 'sim',
+        options: [
+          { value: 'regrow', label: 'Regrow Glass Each Shape' },
+          { value: 'persistent', label: 'Keep Shattered Progress' },
+        ],
+      },
     ],
     create: () => new SpiralShatterSim(),
   },
   {
     id: 'brickBuild',
     name: 'Brick Build',
-    tagline: 'Rhythmic ASMR symmetrical pattern builder',
+    tagline: 'Isometric 3D LEGO car & craft ASMR speed-build',
     icon: '🧱',
     soundProfile: 'asmr',
     defaultConfig: {
       gravity: 0.8,
       bounce: 0.7,
       speed: 1.15,
-      ballCount: 4,
+      ballCount: 1,
       palette: 'sunsetPop',
       scale: 'pentatonic',
       soundProfile: 'asmr',
-      titleText: 'SATISFYING ASMR BUILD 🧱',
+      titleText: '',
       duration: 16,
       autoDuration: true,
       maxDuration: 45,
       seed: 9988,
-      patternType: 'mandala',
-      gridDensity: 9,
-      buildSpeed: 1.25,
-      mirrorSymmetry: true,
+      buildPattern: 'car',
+      brickScheme: 'navy',
     },
     extraSchema: [
       {
-        key: 'patternType',
-        label: 'Build Pattern',
+        key: 'buildPattern',
+        label: '3D Model Blueprint',
         type: 'select',
         category: 'sim',
         options: [
-          { value: 'mandala', label: 'Neon Mandala' },
-          { value: 'diamond', label: 'Cyber Diamond' },
-          { value: 'tower', label: 'Stepped Pyramid' },
-          { value: 'spiralGrid', label: 'Vortex Mosaic' },
+          { value: 'car', label: 'Sports Coupe Car' },
+          { value: 'spaceship', label: 'Starfighter Craft' },
+          { value: 'mech', label: 'Voxel Robot Mech' },
         ],
       },
-      { key: 'gridDensity', label: 'Grid Density', type: 'range', category: 'sim', min: 6, max: 20, step: 1 },
-      { key: 'buildSpeed', label: 'Snap Tempo', type: 'range', category: 'sim', min: 0.5, max: 3.0, step: 0.1, unit: 'x' },
-      { key: 'mirrorSymmetry', label: 'Dual Side Dispensers', type: 'boolean', category: 'sim' },
+      {
+        key: 'brickScheme',
+        label: 'Studio Color Scheme',
+        type: 'select',
+        category: 'sim',
+        options: [
+          { value: 'navy', label: 'Midnight Navy & Silver' },
+          { value: 'crimson', label: 'Racing Crimson' },
+          { value: 'teal', label: 'Ocean Teal & Orange' },
+          { value: 'gold', label: 'Obsidian & Gold' },
+        ],
+      },
     ],
     create: () => new BrickBuildSim(),
   },
@@ -495,10 +524,7 @@ export function getSchemaForPlugin(id: string): ParamSchemaField[] {
       return { ...field, min: 2, max: 200, step: 1 };
     }
     if (id === 'lineArena') {
-      return { ...field, min: 2, max: 24, step: 1 };
-    }
-    if (id === 'pianoRain') {
-      return { ...field, min: 1, max: 20, step: 1 };
+      return { ...field, min: 2, max: 12, step: 1 };
     }
     return field;
   });
@@ -517,68 +543,57 @@ export function randomizeConfig(id: string, randomSeed: number): SimConfig {
   base.seed = Math.floor(next() * 999999) + 1;
   base.palette = PALETTE_LIST[Math.floor(next() * PALETTE_LIST.length)].id;
   base.scale = SCALE_LIST[Math.floor(next() * SCALE_LIST.length)].id;
-  base.speed = Number((0.85 + next() * 0.65).toFixed(2));
-  base.gravity = Number(
-    (id === 'ballBattle' ? next() * 0.45 : 0.6 + next() * 0.7).toFixed(2)
-  );
-  base.bounce = Number((0.65 + next() * 0.42).toFixed(2));
+  base.speed = Number((0.9 + next() * 0.55).toFixed(2));
+  base.gravity = Number((id === 'ballBattle' ? next() * 0.4 : 0.55 + next() * 0.7).toFixed(2));
+  base.bounce = Number((0.7 + next() * 0.35).toFixed(2));
 
   switch (id) {
     case 'ringEscape':
-      base.ballCount = next() < 0.7 ? 1 : Math.floor(2 + next() * 2);
-      base.ringCount = Math.floor(7 + next() * 9);
-      base.gapSize = Math.floor(34 + next() * 34);
-      base.growthRate = Number((next() * 0.03).toFixed(3));
+      base.ringCount = [120, 300, 600, 900, 1200][Math.floor(next() * 5)];
+      base.gapSize = Math.floor(42 + next() * 34);
       break;
-    case 'marbleRace':
-      base.ballCount = Math.floor(5 + next() * 8);
-      base.spinnerCount = Math.floor(2 + next() * 6);
+    case 'marbleRace': {
+      base.ballCount = Math.floor(4 + next() * 7);
+      const themes = ['wood', 'neon', 'pastel'];
+      base.trackTheme = themes[Math.floor(next() * themes.length)];
       break;
-    case 'ballBattle':
-      base.ballCount = Math.floor(4 + next() * 6);
-      base.arenaShape = next() < 0.65 ? 'circle' : 'roundedBox';
-      base.startingHp = Math.floor(7 + next() * 9) * 10;
+    }
+    case 'ballBattle': {
+      base.ballCount = Math.floor(4 + next() * 7);
+      const shapes = ['circuit', 'ring', 'diamond', 'clover'];
+      base.trackShape = shapes[Math.floor(next() * shapes.length)];
       break;
+    }
     case 'shapeMerger':
-      base.bounce = Number((0.28 + next() * 0.35).toFixed(2));
-      base.dropRate = Number((0.95 + next() * 1.1).toFixed(2));
-      base.containerWidth = Math.floor(620 + next() * 240);
+      base.mergerMode = next() < 0.75 ? 'crusher' : 'dropMerge';
+      base.maxBalls = [350, 550, 750, 1000][Math.floor(next() * 4)];
       break;
-    case 'pianoRain':
-      base.ballCount = Math.floor(2 + next() * 4);
-      base.keyCount = Math.floor(7 + next() * 7);
-      base.pegRows = Math.floor(1 + next() * 4);
-      base.dropRate = Number((1.8 + next() * 2.8).toFixed(1));
+    case 'pianoRain': {
+      const songs = ['carol', 'furelise', 'moonlight'];
+      base.song = songs[Math.floor(next() * songs.length)];
+      base.showHands = next() < 0.85;
       break;
+    }
     case 'glassShatter':
-      base.ballCount = next() < 0.6 ? 1 : Math.floor(2 + next() * 2);
-      base.layerCount = Math.floor(10 + next() * 10);
-      base.paneStrength = Math.floor(1 + next() * 2.5);
-      base.orbSize = Math.floor(18 + next() * 12);
+      base.layerCount = Math.floor(6 + next() * 6);
+      base.endingMode = next() < 0.75 ? 'escapes' : 'pinned';
       break;
     case 'lineArena':
-      base.ballCount = Math.floor(4 + next() * 6);
-      base.turnAgility = Number((2.5 + next() * 3.0).toFixed(2));
-      base.arenaShape = next() < 0.6 ? 'box' : 'circle';
-      base.allowWrap = next() < 0.35;
+      base.ballCount = Math.floor(3 + next() * 5);
       break;
     case 'ballDoubler':
-      base.ballCount = next() < 0.75 ? 1 : 2;
-      base.triggerMode = next() < 0.75 ? 'gate' : 'wall';
-      base.gateSpeed = Number((0.6 + next() * 1.6).toFixed(1));
-      base.maxBalls = [32, 64, 128, 256, 512][Math.floor(next() * 5)];
+      base.arenaShape = next() < 0.65 ? 'ellipse' : 'circle';
+      base.maxBalls = [48, 96, 160, 320, 640][Math.floor(next() * 5)];
       break;
     case 'spiralShatter':
-      base.ballCount = Math.floor(1 + next() * 4);
-      base.spiralTurns = Number((2.8 + next() * 2.2).toFixed(1));
-      base.rotSpeed = Number((0.4 + next() * 1.4).toFixed(1));
-      base.segmentHealth = next() < 0.7 ? 1 : 2;
+      base.spiralTurns = Math.floor(4 + next() * 3);
+      base.spiralRegrow = next() < 0.75 ? 'regrow' : 'persistent';
       break;
     case 'brickBuild': {
-      const patterns = ['mandala', 'diamond', 'tower', 'spiralGrid'];
-      base.patternType = patterns[Math.floor(next() * patterns.length)];
-      base.gridDensity = Math.floor(7 + next() * 6);
-      base.buildSpeed = Number((0.9 + next() * 1.1).toFixed(1));
+      const models = ['car', 'spaceship', 'mech'];
+      const schemes = ['navy', 'crimson', 'teal', 'gold'];
+      base.buildPattern = models[Math.floor(next() * models.length)];
+      base.brickScheme = schemes[Math.floor(next() * schemes.length)];
       break;
     }
   }

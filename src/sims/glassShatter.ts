@@ -1,12 +1,9 @@
-import { getPalette, type ColorPalette } from '../engine/palettes';
-import { clamp } from '../engine/physics';
+import { clamp, normalizeAngle } from '../engine/physics';
 import { SeededRandom } from '../engine/prng';
 import {
   CameraFX,
   drawGlowCircle,
-  drawRoundRectPath,
-  drawStudioBackground,
-  drawTitleBanner,
+  drawMatteStudioBackdrop,
   renderFloatingLabels,
   renderParticles,
   spawnParticles,
@@ -17,12 +14,14 @@ import {
 } from './renderHelpers';
 import type { AudioTriggerFn, SimConfig, Simulation } from './types';
 
-interface GlassPane {
-  index: number;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
+const CX = 540;
+const CY = 1040;
+const R_IN = 215;
+const R_OUT = 458;
+
+interface GlassWedgeBlock {
+  startAngle: number;
+  endAngle: number;
   hp: number;
   maxHp: number;
   color: string;
@@ -30,306 +29,280 @@ interface GlassPane {
   shattered: boolean;
 }
 
-interface GlassShard {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  angle: number;
-  angVel: number;
-  color: string;
-  alpha: number;
-}
-
-interface HeavyOrb {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  color: string;
-  trail: Array<{ x: number; y: number }>;
-}
-
-const CHAMBER_LEFT = 110;
-const CHAMBER_RIGHT = 970;
-const CHAMBER_BOTTOM = 1520;
-const MAX_SHARDS = 140;
+const WEDGE_COLORS = [
+  '#831843',
+  '#9d174d',
+  '#be185d',
+  '#a21caf',
+  '#7e22ce',
+  '#6d28d9',
+  '#4f46e5',
+  '#0284c7',
+  '#0d9488',
+  '#ca8a04',
+  '#d97706',
+];
 
 export class GlassShatterSim implements Simulation {
   public readonly id = 'glassShatter';
   private rng = new SeededRandom(1);
   private config!: SimConfig;
-  private palette!: ColorPalette;
   private fx = new CameraFX();
 
-  private panes: GlassPane[] = [];
-  private shards: GlassShard[] = [];
-  private orbs: HeavyOrb[] = [];
+  private blocks: GlassWedgeBlock[] = [];
+  private currentBlockIdx = 0;
+  private exitStartAngle = -Math.PI * 0.5 - 0.52;
+  private exitEndAngle = -Math.PI * 0.5;
+
+  private sweeperAngle = 0;
+  private sweeperOmega = 0.145;
+  private ballR = 0.5 * (R_IN + R_OUT);
+  private ballAngle = 0;
+  private ballVr = 0;
+  private ballVAngle = 0;
+  private ballRadius = 18;
+  private hitDamage = 1;
+
+  private shatterCount = 0;
+  private totalInitialHp = 0;
   private particles: Particle[] = [];
   private labels: FloatingLabel[] = [];
-
-  private shatteredCount = 0;
-  private pulse = 0;
-  private won = false;
+  private finished = false;
+  private outcome: 'escaped' | 'pinned' | null = null;
   private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
     this.rng = new SeededRandom(seed);
     this.config = { ...config };
-    this.palette = getPalette(config.palette);
     this.fx.reset();
-    this.panes = [];
-    this.shards = [];
-    this.orbs = [];
     this.particles = [];
     this.labels = [];
-    this.shatteredCount = 0;
-    this.pulse = 0;
-    this.won = false;
+    this.finished = false;
+    this.outcome = null;
     this.outroTimer = 0;
+    this.shatterCount = 0;
+    this.currentBlockIdx = 0;
+    this.hitDamage = 1;
 
-    const layerCount = clamp(Math.round(Number(config.layerCount ?? 14)), 4, 36);
-    const paneHp = clamp(Math.round(Number(config.paneStrength ?? 2)), 1, 5);
-    const topY = 460;
-    const bottomY = 1420;
-    const stepY = layerCount > 1 ? (bottomY - topY) / (layerCount - 1) : 0;
+    const count = clamp(Math.round(Number(config.layerCount ?? 9)), 4, 12);
+    const speedMult = clamp(Number(config.speed ?? 1), 0.4, 2.5);
+    const endingMode = String(config.endingMode ?? 'escapes');
+    const numberRule = String(config.numberRule ?? 'doubling');
 
-    for (let i = 0; i < layerCount; i++) {
-      const gapInset = this.rng.range(0, 32);
-      this.panes.push({
-        index: i,
-        x: CHAMBER_LEFT + 18 + gapInset,
-        y: topY + i * stepY,
-        w: CHAMBER_RIGHT - CHAMBER_LEFT - 36 - gapInset * 2,
-        h: clamp(stepY * 0.42, 9, 24),
-        hp: paneHp,
-        maxHp: paneHp,
-        color: this.palette.colors[i % this.palette.colors.length],
+    // Arrange blocks clockwise from 12:00 exit gap around almost 305 degrees
+    const exitGap = 0.48;
+    const totalArc = Math.PI * 2 - exitGap - 0.55;
+    this.exitEndAngle = -Math.PI * 0.5;
+    this.exitStartAngle = this.exitEndAngle - exitGap;
+
+    // Last 3 blocks occupy top-left leading directly to EXIT!
+    const arcPerBlock = totalArc / count;
+    this.blocks = [];
+    this.totalInitialHp = 0;
+
+    // Distribute HP: doubling up to 2048 cleanly!
+    const startPow = Math.max(1, 12 - count);
+    for (let i = 0; i < count; i++) {
+      const a0 = this.exitEndAngle + 0.52 + i * arcPerBlock;
+      const a1 = a0 + arcPerBlock;
+      let hp = 16;
+      if (numberRule === 'doubling') {
+        hp = Math.pow(2, startPow + i);
+      } else if (numberRule === 'escalating') {
+        hp = (i + 1) * 35;
+      } else {
+        hp = 40 + i * 25;
+      }
+      this.totalInitialHp += hp;
+      this.blocks.push({
+        startAngle: a0,
+        endAngle: a1,
+        hp,
+        maxHp: hp,
+        color: WEDGE_COLORS[(WEDGE_COLORS.length - count + i + WEDGE_COLORS.length) % WEDGE_COLORS.length],
         flash: 0,
         shattered: false,
       });
     }
 
-    const orbCount = clamp(Math.round(Number(config.ballCount ?? 2)), 1, 12);
-    const orbRadius = clamp(Number(config.orbSize ?? 24), 14, 38);
-    for (let i = 0; i < orbCount; i++) {
-      const frac = orbCount > 1 ? (i / (orbCount - 1)) - 0.5 : 0;
-      this.orbs.push({
-        x: 540 + frac * 320 + this.rng.range(-20, 20),
-        y: 360 + (i % 2) * 32,
-        vx: this.rng.range(-240, 240),
-        vy: 160,
-        radius: orbRadius,
-        color: this.palette.colors[i % this.palette.colors.length],
-        trail: [],
-      });
-    }
+    this.sweeperAngle = this.exitEndAngle + 0.04;
+    // Calibrate sweeper angular velocity so total race sweeps smoothly in ~24-35s
+    const willPin =
+      endingMode === 'pinned' || (endingMode === 'random' && this.rng.next() < 0.35);
+    this.sweeperOmega = (willPin ? 0.22 : 0.145) * speedMult;
+
+    this.ballAngle = this.exitEndAngle + 0.28;
+    this.ballR = (R_IN + R_OUT) * 0.5;
+    this.ballVr = 420 * speedMult;
+    this.ballVAngle = 2.6 * speedMult;
+    this.ballRadius = clamp(Number(config.ballSize ?? 19), 12, 26);
   }
 
   isFinished(): boolean {
-    return this.won && this.outroTimer >= 1.25;
+    return this.finished && this.outroTimer >= 1.3;
   }
 
-  private shatterPane(pane: GlassPane, hitX: number, audioTrigger: AudioTriggerFn): void {
-    pane.shattered = true;
-    this.shatteredCount++;
-    this.pulse = 0.9;
-    this.fx.addShake(7);
-
-    const shardCount = clamp(Math.round(Number(this.config.shardCount ?? 12)), 6, 24);
-    for (let s = 0; s < shardCount; s++) {
-      const sx = pane.x + ((s + 0.5) / shardCount) * pane.w;
-      const distFactor = 1 - clamp(Math.abs(sx - hitX) / pane.w, 0, 1);
-      if (this.shards.length < MAX_SHARDS) {
-        this.shards.push({
-          x: sx,
-          y: pane.y + pane.h * 0.5,
-          vx: (sx - hitX) * 1.4 + this.rng.range(-220, 220),
-          vy: this.rng.range(-240, 140) - distFactor * 140,
-          size: this.rng.range(10, 24),
-          angle: this.rng.range(0, Math.PI * 2),
-          angVel: this.rng.range(-12, 12),
-          color: pane.color,
-          alpha: 1,
-        });
-      }
-    }
-
-    spawnParticles(
-      this.particles,
-      hitX,
-      pane.y + pane.h * 0.5,
-      '#ffffff',
-      10,
-      () => this.rng.next(),
-      140,
-      460,
-      2.5,
-      6,
-      0.5
-    );
-
-    audioTrigger({
-      type: 'shatter',
-      profile: 'glass',
-      intensity: 0.95,
-      noteIndex: this.shatteredCount,
-      pan: clamp((hitX - 540) / 420, -0.85, 0.85),
-    });
-
-    if (this.shatteredCount >= this.panes.length && !this.won) {
-      this.won = true;
-      this.fx.addShake(16);
-      this.fx.triggerSlowMo(0.6, 0.4);
-      this.labels.push({
-        x: 540,
-        y: 940,
-        vy: -45,
-        text: 'ALL GLASS SHATTERED!',
-        color: this.palette.accent,
-        size: 56,
-        life: 1.8,
-        maxLife: 1.8,
-      });
-      audioTrigger({ type: 'win', profile: 'glass', intensity: 1, noteIndex: this.shatteredCount + 3, pan: 0 });
-    }
+  private getCurrentRemainingHits(): number {
+    if (this.currentBlockIdx >= this.blocks.length) return 0;
+    return this.blocks[this.currentBlockIdx].hp;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
-    if (this.won) {
+    if (this.finished) {
       this.outroTimer += dt;
     }
+
     const effDt = this.fx.step(dt, () => this.rng.next());
-    const speedMult = clamp(this.config.speed, 0.35, 2.5);
-    const gravity = Math.max(350, this.config.gravity * 1120 * speedMult);
-    const restitution = clamp(this.config.bounce, 0.5, 1.12);
+    const speedMult = clamp(Number(this.config.speed ?? 1), 0.4, 2.5);
 
-    this.pulse = Math.max(0, this.pulse - dt * 3.5);
-
-    for (const p of this.panes) {
-      p.flash = Math.max(0, p.flash - dt * 4);
+    for (const b of this.blocks) {
+      if (b.flash > 0) b.flash = Math.max(0, b.flash - dt * 6);
     }
 
-    for (const orb of this.orbs) {
-      orb.vy += gravity * effDt;
-      const maxSp = 1400 * speedMult;
-      const sp = Math.hypot(orb.vx, orb.vy);
-      if (sp > maxSp) {
-        orb.vx = (orb.vx / sp) * maxSp;
-        orb.vy = (orb.vy / sp) * maxSp;
+    if (!this.finished) {
+      this.sweeperAngle += this.sweeperOmega * effDt;
+    }
+
+    // Orbit + radial corridor physics inside ring sector [R_IN, R_OUT]
+    const angularDrag = this.finished ? 0.96 : 1.0;
+    this.ballVr += (this.rng.range(-180, 180)) * effDt;
+    this.ballR += this.ballVr * effDt;
+    this.ballAngle += this.ballVAngle * angularDrag * effDt;
+
+    if (!this.finished) {
+      // Bounce off inner & outer circular corridor walls
+      if (this.ballR - this.ballRadius < R_IN) {
+        this.ballR = R_IN + this.ballRadius;
+        this.ballVr = Math.abs(this.ballVr) + 40;
+      } else if (this.ballR + this.ballRadius > R_OUT) {
+        this.ballR = R_OUT - this.ballRadius;
+        this.ballVr = -Math.abs(this.ballVr) - 40;
       }
 
-      orb.x += orb.vx * effDt;
-      orb.y += orb.vy * effDt;
+      const rMid = Math.max(200, this.ballR);
+      const angHalfBall = this.ballRadius / rMid;
 
-      if (orb.x - orb.radius < CHAMBER_LEFT) {
-        orb.x = CHAMBER_LEFT + orb.radius;
-        if (orb.vx < 0) orb.vx = -orb.vx * restitution;
-      } else if (orb.x + orb.radius > CHAMBER_RIGHT) {
-        orb.x = CHAMBER_RIGHT - orb.radius;
-        if (orb.vx > 0) orb.vx = -orb.vx * restitution;
+      // Bounce off approaching Sweeper Wall (left/trailing boundary)
+      if (this.ballAngle - angHalfBall < this.sweeperAngle) {
+        this.ballAngle = this.sweeperAngle + angHalfBall;
+        this.ballVAngle = Math.max(1.8 * speedMult, Math.abs(this.ballVAngle) * 1.02);
+        this.ballVr += this.rng.range(-140, 140);
       }
 
-      if (orb.y + orb.radius > CHAMBER_BOTTOM) {
-        orb.y = CHAMBER_BOTTOM - orb.radius;
-        if (orb.vy > 0) {
-          orb.vy = -Math.max(680, Math.abs(orb.vy) * restitution);
-          orb.vx += this.rng.range(-135, 135);
+      // Check front boundary against active glass wedge block OR EXIT!
+      if (this.currentBlockIdx < this.blocks.length) {
+        const blk = this.blocks[this.currentBlockIdx];
+        if (this.ballAngle + angHalfBall >= blk.startAngle) {
+          this.ballAngle = blk.startAngle - angHalfBall;
+          const pocketSpan = Math.max(0.06, blk.startAngle - this.sweeperAngle);
+          // Pocket compression boosts strike speed + damage dynamically so 2048 breaks in intense rattle!
+          const squeezeBoost = clamp(0.42 / pocketSpan, 1, 7.5);
+          this.ballVAngle = -Math.max(2.0 * speedMult * Math.sqrt(squeezeBoost), Math.abs(this.ballVAngle));
+
+          const dmg = Math.max(1, Math.round(this.hitDamage * clamp(squeezeBoost * 0.65, 1, 16)));
+          blk.hp = Math.max(0, blk.hp - dmg);
+          blk.flash = 1;
+
+          const hx = CX + Math.cos(blk.startAngle) * this.ballR;
+          const hy = CY + Math.sin(blk.startAngle) * this.ballR;
+          spawnParticles(
+            this.particles,
+            hx,
+            hy,
+            '#fbcfe8',
+            4,
+            () => this.rng.next(),
+            90,
+            260,
+            2,
+            5,
+            0.35
+          );
           audioTrigger({
             type: 'bounce',
-            profile: 'glass',
-            intensity: 0.65,
-            noteIndex: this.shatteredCount,
-            pan: clamp((orb.x - 540) / 420, -0.85, 0.85),
+            intensity: clamp(0.45 + squeezeBoost * 0.08, 0.4, 0.95),
+            noteIndex: Math.min(24, this.shatterCount * 2 + Math.floor(squeezeBoost)),
+            pan: clamp((hx - CX) / R_OUT, -0.85, 0.85),
           });
-        }
-      } else if (orb.y - orb.radius < 340) {
-        orb.y = 340 + orb.radius;
-        if (orb.vy < 0) orb.vy = -orb.vy * 0.85;
-      }
 
-      for (const pane of this.panes) {
-        if (pane.shattered) continue;
-        const closestX = clamp(orb.x, pane.x, pane.x + pane.w);
-        const closestY = clamp(orb.y, pane.y, pane.y + pane.h);
-        const dx = orb.x - closestX;
-        const dy = orb.y - closestY;
-        if (dx * dx + dy * dy <= orb.radius * orb.radius) {
-          pane.hp--;
-          pane.flash = 1;
-          const speedImpact = Math.hypot(orb.vx, orb.vy);
-
-          if (pane.hp <= 0) {
-            this.shatterPane(pane, orb.x, audioTrigger);
-            if (speedImpact < 480) {
-              orb.vy = -Math.max(460, Math.abs(orb.vy) * 0.9);
-            } else {
-              orb.vy *= 0.84;
-            }
-          } else {
-            if (Math.abs(dy) >= Math.abs(dx)) {
-              orb.y = orb.y < pane.y + pane.h * 0.5 ? pane.y - orb.radius : pane.y + pane.h + orb.radius;
-              orb.vy = -orb.vy * Math.max(0.9, restitution);
-            } else {
-              orb.x = orb.x < pane.x + pane.w * 0.5 ? pane.x - orb.radius : pane.x + pane.w + orb.radius;
-              orb.vx = -orb.vx * restitution;
-            }
+          if (blk.hp <= 0) {
+            blk.shattered = true;
+            this.shatterCount++;
+            this.currentBlockIdx++;
+            // Power up strike slightly after each shattered glass wall so later 1024/2048 walls remain thrilling!
+            this.hitDamage = Math.min(24, Math.max(1, Math.round(Math.pow(1.42, this.shatterCount))));
+            this.fx.addShake(9);
+            const midA = (blk.startAngle + blk.endAngle) * 0.5;
+            const bx = CX + Math.cos(midA) * ((R_IN + R_OUT) * 0.5);
+            const by = CY + Math.sin(midA) * ((R_IN + R_OUT) * 0.5);
             spawnParticles(
               this.particles,
-              closestX,
-              closestY,
-              pane.color,
-              5,
+              bx,
+              by,
+              blk.color,
+              22,
               () => this.rng.next(),
-              90,
-              260,
-              2,
-              4.5,
-              0.3
+              150,
+              460,
+              4,
+              9,
+              0.72
             );
             audioTrigger({
-              type: 'bounce',
-              profile: 'glass',
-              intensity: clamp(speedImpact / 900, 0.4, 0.9),
-              noteIndex: this.shatteredCount + pane.index,
-              pan: clamp((orb.x - 540) / 420, -0.85, 0.85),
+              type: 'shatter',
+              intensity: 0.95,
+              noteIndex: this.shatterCount + 4,
+              pan: clamp((bx - CX) / R_OUT, -0.85, 0.85),
             });
           }
-          break;
+
+          // Check pinned condition if pocket crushed smaller than ball diameter!
+          if (!blk.shattered && blk.startAngle - this.sweeperAngle <= angHalfBall * 1.45) {
+            this.finished = true;
+            this.outcome = 'pinned';
+            this.fx.addShake(15);
+            this.fx.triggerSlowMo(0.6, 0.45);
+            audioTrigger({ type: 'shatter', intensity: 1, noteIndex: 1, pan: 0 });
+            this.labels.push({
+              x: CX,
+              y: CY - 140,
+              vy: -40,
+              text: 'PINNED BY THE WALL!',
+              color: '#fb7185',
+              size: 54,
+              life: 1.5,
+              maxLife: 1.5,
+            });
+          }
+        }
+      } else {
+        // All blocks shattered -> escaped through EXIT gap!
+        const finalExitA = this.blocks[this.blocks.length - 1].endAngle + 0.15;
+        if (this.ballAngle >= finalExitA && !this.finished) {
+          this.finished = true;
+          this.outcome = 'escaped';
+          this.fx.addShake(16);
+          this.fx.triggerSlowMo(0.7, 0.4);
+          this.ballVr = 420;
+          audioTrigger({ type: 'win', intensity: 1, noteIndex: 16, pan: 0 });
+          const ex = CX + Math.cos(finalExitA) * 340;
+          const ey = CY + Math.sin(finalExitA) * 340;
+          spawnParticles(this.particles, ex, ey, '#fde047', 42, () => this.rng.next(), 180, 560, 4, 9, 1.0);
+          this.labels.push({
+            x: CX,
+            y: CY - 140,
+            vy: -45,
+            text: 'ESCAPED 2048!',
+            color: '#fde047',
+            size: 62,
+            life: 1.6,
+            maxLife: 1.6,
+          });
         }
       }
-
-      const last = orb.trail[orb.trail.length - 1];
-      if (!last || Math.hypot(orb.x - last.x, orb.y - last.y) > 5) {
-        orb.trail.push({ x: orb.x, y: orb.y });
-        if (orb.trail.length > 18) orb.trail.shift();
-      }
     }
 
-    let i = this.shards.length - 1;
-    while (i >= 0) {
-      const sh = this.shards[i];
-      sh.vy += gravity * 0.75 * effDt;
-      sh.x += sh.vx * effDt;
-      sh.y += sh.vy * effDt;
-      sh.angle += sh.angVel * effDt;
-      sh.alpha -= dt * 0.7;
-      if (sh.x < CHAMBER_LEFT || sh.x > CHAMBER_RIGHT) sh.vx = -sh.vx * 0.6;
-      if (sh.y > CHAMBER_BOTTOM) {
-        sh.y = CHAMBER_BOTTOM;
-        sh.vy = -sh.vy * 0.35;
-      }
-      if (sh.alpha <= 0) {
-        const last = this.shards.length - 1;
-        if (i !== last) this.shards[i] = this.shards[last];
-        this.shards.pop();
-      }
-      i--;
-    }
-
-    stepParticles(this.particles, effDt, gravity * 0.4);
+    stepParticles(this.particles, effDt, 180);
     stepFloatingLabels(this.labels, dt);
   }
 
@@ -339,100 +312,136 @@ export class GlassShatterSim implements Simulation {
       ctx.scale(width / 1080, height / 1920);
     }
 
-    drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
+    drawMatteStudioBackdrop(ctx, 1080, 1920, '#090f18', '#05080f', 'rgba(217, 70, 239, 0.1)', 0);
 
     ctx.save();
     this.fx.applyShake(ctx);
 
+    // 1. Circular Ring Corridor walls (golden champagne rims)
+    const activeEnd =
+      this.blocks.length > 0 ? this.blocks[this.blocks.length - 1].endAngle : this.exitStartAngle;
+    const gapSpan = 0.52;
+    const corridorStart = normalizeAngle(activeEnd);
+    const corridorEnd = corridorStart + (Math.PI * 2 - gapSpan);
+
     ctx.save();
-    ctx.strokeStyle = this.palette.border;
-    ctx.lineWidth = 8;
+    ctx.fillStyle = '#070a12';
     ctx.beginPath();
-    ctx.moveTo(CHAMBER_LEFT, 340);
-    ctx.lineTo(CHAMBER_LEFT, CHAMBER_BOTTOM);
-    ctx.lineTo(CHAMBER_RIGHT, CHAMBER_BOTTOM);
-    ctx.lineTo(CHAMBER_RIGHT, 340);
+    ctx.arc(CX, CY, R_OUT, 0, Math.PI * 2);
+    ctx.arc(CX, CY, R_IN, Math.PI * 2, 0, true);
+    ctx.fill();
+
+    // Numbered Glass Wedge Blocks
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i];
+      if (b.shattered) continue;
+
+      ctx.beginPath();
+      ctx.arc(CX, CY, R_OUT, b.startAngle, b.endAngle);
+      ctx.arc(CX, CY, R_IN, b.endAngle, b.startAngle, true);
+      ctx.closePath();
+
+      ctx.fillStyle = b.flash > 0.25 ? '#f472b6' : b.color;
+      ctx.fill();
+
+      // Subtle stained-glass fracture highlight & golden border
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#e2c07d';
+      ctx.stroke();
+
+      // Label value centered inside wedge
+      const midA = (b.startAngle + b.endAngle) * 0.5;
+      const midR = (R_IN + R_OUT) * 0.5;
+      const tx = CX + Math.cos(midA) * midR;
+      const ty = CY + Math.sin(midA) * midR;
+      ctx.save();
+      ctx.font = '900 32px "Inter", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+      ctx.strokeText(String(b.hp), tx, ty);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(String(b.hp), tx, ty);
+      ctx.restore();
+    }
+
+    // Outer & Inner Golden Corridor Rails (with EXIT gap open!)
+    ctx.strokeStyle = '#e5c17b';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(CX, CY, R_OUT, corridorStart, corridorEnd);
     ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(CX, CY, R_IN, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Sweeper Wall (glowing radial laser gate)
+    const sx0 = CX + Math.cos(this.sweeperAngle) * R_IN;
+    const sy0 = CY + Math.sin(this.sweeperAngle) * R_IN;
+    const sx1 = CX + Math.cos(this.sweeperAngle) * R_OUT;
+    const sy1 = CY + Math.sin(this.sweeperAngle) * R_OUT;
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.moveTo(sx0, sy0);
+    ctx.lineTo(sx1, sy1);
+    ctx.stroke();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    // EXIT label near top opening
+    const exitMid = activeEnd + gapSpan * 0.5;
+    ctx.fillStyle = '#facc15';
+    ctx.font = '900 32px "Inter", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('EXIT', CX + Math.cos(exitMid) * (R_OUT + 44), CY + Math.sin(exitMid) * (R_OUT + 44));
+
+    // Center Chamber Giant Bold "HITS LEFT" Counter
+    ctx.fillStyle = '#0c121e';
+    ctx.beginPath();
+    ctx.arc(CX, CY, R_IN - 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    const hitsLeft = this.getCurrentRemainingHits();
+    ctx.fillStyle = this.outcome === 'escaped' ? '#fde047' : '#e879f9';
+    ctx.font = '900 108px "Inter", system-ui, sans-serif';
+    ctx.fillText(this.outcome === 'escaped' ? '0' : String(hitsLeft), CX, CY - 14);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '800 28px "Inter", system-ui, sans-serif';
+    ctx.fillText('HITS LEFT', CX, CY + 60);
     ctx.restore();
 
-    for (const p of this.panes) {
-      if (p.shattered) continue;
-      ctx.save();
-      drawRoundRectPath(ctx, p.x, p.y, p.w, p.h, 8);
-      ctx.fillStyle = p.flash > 0.2 ? '#ffffff' : `${p.color}99`;
-      ctx.fill();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = p.color;
-      ctx.stroke();
-
-      if (p.hp < p.maxHp) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        const cx = p.x + p.w * 0.5;
-        ctx.moveTo(cx - 28, p.y + 2);
-        ctx.lineTo(cx, p.y + p.h * 0.6);
-        ctx.lineTo(cx + 34, p.y + p.h - 2);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    for (const sh of this.shards) {
-      ctx.save();
-      ctx.globalAlpha = clamp(sh.alpha, 0, 1);
-      ctx.translate(sh.x, sh.y);
-      ctx.rotate(sh.angle);
-      ctx.fillStyle = sh.color;
-      ctx.beginPath();
-      ctx.moveTo(-sh.size * 0.6, -sh.size * 0.4);
-      ctx.lineTo(sh.size * 0.7, -sh.size * 0.15);
-      ctx.lineTo(-sh.size * 0.1, sh.size * 0.65);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    for (const orb of this.orbs) {
-      if (orb.trail.length > 1) {
-        ctx.save();
-        ctx.strokeStyle = orb.color;
-        ctx.lineCap = 'round';
-        for (let i = 1; i < orb.trail.length; i++) {
-          const t = i / orb.trail.length;
-          ctx.globalAlpha = t * 0.42;
-          ctx.lineWidth = orb.radius * 1.4 * t;
-          ctx.beginPath();
-          ctx.moveTo(orb.trail[i - 1].x, orb.trail[i - 1].y);
-          ctx.lineTo(orb.trail[i].x, orb.trail[i].y);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-      drawGlowCircle(ctx, orb.x, orb.y, orb.radius, orb.color, 1.65, 0.85);
-      ctx.save();
-      ctx.fillStyle = 'rgba(255,255,255,0.72)';
-      ctx.beginPath();
-      ctx.arc(orb.x - orb.radius * 0.3, orb.y - orb.radius * 0.3, orb.radius * 0.3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
+    // Trapped Bright Orb
+    const bx = CX + Math.cos(this.ballAngle) * this.ballR;
+    const by = CY + Math.sin(this.ballAngle) * this.ballR;
+    drawGlowCircle(ctx, bx, by, this.ballRadius + 2, '#f472b6', 2.0, 0.7);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(bx, by, this.ballRadius * 0.85, 0, Math.PI * 2);
+    ctx.fill();
 
     renderParticles(ctx, this.particles);
     renderFloatingLabels(ctx, this.labels);
     ctx.restore();
 
-    const remaining = this.panes.length - this.shatteredCount;
-    drawTitleBanner(
-      ctx,
-      1080,
-      this.config.titleText,
-      this.palette,
-      this.won ? `ALL ${this.panes.length} LAYERS SMASHED!` : `LAYERS LEFT: ${remaining}  •  SHATTERED: ${this.shatteredCount}`
-    );
+    // Bold Impact Hook Title
+    const title = this.config.titleText?.trim() || 'CAN IT REACH 2048?';
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 72px Impact, "Arial Black", "Inter", sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(title.toUpperCase(), CX, 200, 960);
+
+    const lastHp = this.blocks.length > 0 ? this.blocks[this.blocks.length - 1].maxHp : 2048;
+    const firstHp = this.blocks.length > 0 ? this.blocks[0].maxHp : 1;
+    ctx.fillStyle = '#facc15';
+    ctx.font = '800 32px "Inter", system-ui, sans-serif';
+    ctx.fillText(`${firstHp}  →  ${lastHp}`, CX, 276);
+    ctx.restore();
 
     ctx.restore();
   }

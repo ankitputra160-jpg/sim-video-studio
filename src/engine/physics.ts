@@ -83,9 +83,61 @@ export class FlatSpatialHash {
     this.next = new Int32Array(initialCapacity);
   }
 
+  private insertedXs = new Float32Array(256);
+  private insertedYs = new Float32Array(256);
+  private maxInsertedIdx = -1;
+
   private ensureCapacity(count: number): void {
     if (this.next.length < count) {
       this.next = new Int32Array(Math.max(count, this.next.length * 2));
+    }
+    if (this.insertedXs.length < count) {
+      const nCap = Math.max(count, this.insertedXs.length * 2);
+      this.insertedXs = new Float32Array(nCap);
+      this.insertedYs = new Float32Array(nCap);
+    }
+  }
+
+  clear(): void {
+    this.heads.fill(-1);
+    this.maxInsertedIdx = -1;
+  }
+
+  insert(id: number, x: number, y: number, offsetY = 0): void {
+    this.ensureCapacity(id + 1);
+    if (id > this.maxInsertedIdx) this.maxInsertedIdx = id;
+    this.insertedXs[id] = x;
+    this.insertedYs[id] = y - offsetY;
+    const cx = clampInt(Math.floor(x * this.invCellSize) + 2, 0, this.gridCols - 1);
+    const cy = clampInt(Math.floor((y - offsetY) * this.invCellSize) + 2, 0, this.gridRows - 1);
+    const cell = cy * this.gridCols + cx;
+    this.next[id] = this.heads[cell];
+    this.heads[cell] = id;
+  }
+
+  forEachPair(onPair: (i: number, j: number) => void): void {
+    const cols = this.gridCols;
+    const rows = this.gridRows;
+    const inv = this.invCellSize;
+    for (let i = 0; i <= this.maxInsertedIdx; i++) {
+      const ax = this.insertedXs[i];
+      const ay = this.insertedYs[i];
+      const cx = clampInt(Math.floor(ax * inv) + 2, 0, cols - 1);
+      const cy = clampInt(Math.floor(ay * inv) + 2, 0, rows - 1);
+      const minNx = cx > 0 ? cx - 1 : 0;
+      const maxNx = cx < cols - 1 ? cx + 1 : cols - 1;
+      const minNy = cy > 0 ? cy - 1 : 0;
+      const maxNy = cy < rows - 1 ? cy + 1 : rows - 1;
+      for (let ny = minNy; ny <= maxNy; ny++) {
+        const rowBase = ny * cols;
+        for (let nx = minNx; nx <= maxNx; nx++) {
+          let j = this.heads[rowBase + nx];
+          while (j !== -1) {
+            if (j > i) onPair(i, j);
+            j = this.next[j];
+          }
+        }
+      }
     }
   }
 

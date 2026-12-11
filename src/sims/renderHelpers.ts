@@ -353,12 +353,347 @@ export function drawRoundRectPath(
   ctx.closePath();
 }
 
+export interface FlagTeamSpec {
+  id: string;
+  name: string;
+  accent: string;
+  draw: (ctx: CanvasRenderingContext2D, x: number, y: number, r: number) => void;
+}
+
+export const FLAG_TEAMS: readonly FlagTeamSpec[] = [
+  {
+    id: 'india',
+    name: 'India',
+    accent: '#ff9933',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#ff9933';
+      ctx.fillRect(x - r, y - r, r * 2, r * 0.67);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - r, y - r * 0.33, r * 2, r * 0.67);
+      ctx.fillStyle = '#138808';
+      ctx.fillRect(x - r, y + r * 0.33, r * 2, r * 0.68);
+      ctx.strokeStyle = '#000080';
+      ctx.lineWidth = Math.max(1.5, r * 0.11);
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.24, 0, Math.PI * 2);
+      ctx.stroke();
+    },
+  },
+  {
+    id: 'spain',
+    name: 'Spain',
+    accent: '#ef4444',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#c60b1e';
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.fillStyle = '#ffc400';
+      ctx.fillRect(x - r, y - r * 0.45, r * 2, r * 0.9);
+      ctx.fillStyle = '#c60b1e';
+      ctx.beginPath();
+      ctx.arc(x - r * 0.25, y, r * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  {
+    id: 'brazil',
+    name: 'Brazil',
+    accent: '#22c55e',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#009c3b';
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.fillStyle = '#ffdf00';
+      ctx.beginPath();
+      ctx.moveTo(x, y - r * 0.7);
+      ctx.lineTo(x + r * 0.75, y);
+      ctx.lineTo(x, y + r * 0.7);
+      ctx.lineTo(x - r * 0.75, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#002776';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  {
+    id: 'france',
+    name: 'France',
+    accent: '#3b82f6',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#0055a4';
+      ctx.fillRect(x - r, y - r, r * 0.67, r * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - r * 0.33, y - r, r * 0.67, r * 2);
+      ctx.fillStyle = '#ef4135';
+      ctx.fillRect(x + r * 0.33, y - r, r * 0.68, r * 2);
+    },
+  },
+  {
+    id: 'germany',
+    name: 'Germany',
+    accent: '#facc15',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#111111';
+      ctx.fillRect(x - r, y - r, r * 2, r * 0.67);
+      ctx.fillStyle = '#dd0000';
+      ctx.fillRect(x - r, y - r * 0.33, r * 2, r * 0.67);
+      ctx.fillStyle = '#ffce00';
+      ctx.fillRect(x - r, y + r * 0.33, r * 2, r * 0.68);
+    },
+  },
+  {
+    id: 'italy',
+    name: 'Italy',
+    accent: '#10b981',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#009246';
+      ctx.fillRect(x - r, y - r, r * 0.67, r * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - r * 0.33, y - r, r * 0.67, r * 2);
+      ctx.fillStyle = '#ce2b37';
+      ctx.fillRect(x + r * 0.33, y - r, r * 0.68, r * 2);
+    },
+  },
+  {
+    id: 'argentina',
+    name: 'Argentina',
+    accent: '#38bdf8',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#75aadb';
+      ctx.fillRect(x - r, y - r, r * 2, r * 0.67);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - r, y - r * 0.33, r * 2, r * 0.67);
+      ctx.fillStyle = '#75aadb';
+      ctx.fillRect(x - r, y + r * 0.33, r * 2, r * 0.68);
+      ctx.fillStyle = '#f6b40e';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  {
+    id: 'japan',
+    name: 'Japan',
+    accent: '#f43f5e',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.fillStyle = '#bc002d';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  {
+    id: 'nigeria',
+    name: 'Nigeria',
+    accent: '#22c55e',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#008751';
+      ctx.fillRect(x - r, y - r, r * 0.67, r * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - r * 0.33, y - r, r * 0.67, r * 2);
+      ctx.fillStyle = '#008751';
+      ctx.fillRect(x + r * 0.33, y - r, r * 0.68, r * 2);
+    },
+  },
+  {
+    id: 'portugal',
+    name: 'Portugal',
+    accent: '#ef4444',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#006600';
+      ctx.fillRect(x - r, y - r, r * 0.85, r * 2);
+      ctx.fillStyle = '#ff0000';
+      ctx.fillRect(x - r * 0.15, y - r, r * 1.15, r * 2);
+      ctx.fillStyle = '#ffcc00';
+      ctx.beginPath();
+      ctx.arc(x - r * 0.15, y, r * 0.26, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  },
+  {
+    id: 'southAfrica',
+    name: 'South Africa',
+    accent: '#eab308',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#de3831';
+      ctx.fillRect(x - r, y - r, r * 2, r);
+      ctx.fillStyle = '#002395';
+      ctx.fillRect(x - r, y, r * 2, r);
+      ctx.fillStyle = '#007a4d';
+      ctx.beginPath();
+      ctx.moveTo(x - r, y - r);
+      ctx.lineTo(x + r * 0.25, y);
+      ctx.lineTo(x - r, y + r);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffb612';
+      ctx.beginPath();
+      ctx.moveTo(x - r, y - r * 0.55);
+      ctx.lineTo(x - r * 0.15, y);
+      ctx.lineTo(x - r, y + r * 0.55);
+      ctx.closePath();
+      ctx.fill();
+    },
+  },
+  {
+    id: 'korea',
+    name: 'South Korea',
+    accent: '#60a5fa',
+    draw: (ctx, x, y, r) => {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.fillStyle = '#cd2e3a';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.42, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0047a0';
+      ctx.beginPath();
+      ctx.arc(x, y, r * 0.42, 0, Math.PI);
+      ctx.fill();
+    },
+  },
+];
+
+export function drawGlossyFlagOrb(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  teamIndex: number,
+  ringColor = '#ffffff',
+  drawGloss = true
+): void {
+  const spec = FLAG_TEAMS[teamIndex % FLAG_TEAMS.length];
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.clip();
+  spec.draw(ctx, x, y, r);
+  if (drawGloss) {
+    const grad = ctx.createRadialGradient(
+      x - r * 0.34,
+      y - r * 0.36,
+      r * 0.08,
+      x,
+      y,
+      r
+    );
+    grad.addColorStop(0, 'rgba(255,255,255,0.5)');
+    grad.addColorStop(0.55, 'rgba(255,255,255,0.0)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.34)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = ringColor;
+  ctx.lineWidth = Math.max(2, r * 0.11);
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawRadialSpectrum(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  innerR: number,
+  phase: number,
+  energy: number,
+  color: string,
+  bars = 72,
+  maxBarLen = 28
+): void {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 3.2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  const clampedEnergy = clamp(energy, 0.08, 1.3);
+  for (let i = 0; i < bars; i++) {
+    const a = (i / bars) * Math.PI * 2 - Math.PI * 0.5;
+    const wave =
+      0.5 +
+      0.3 * Math.sin(phase * 3.1 + i * 0.52) +
+      0.2 * Math.cos(phase * 5.7 - i * 0.91);
+    const len = 3 + wave * maxBarLen * clampedEnergy;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    ctx.moveTo(cx + cos * innerR, cy + sin * innerR);
+    ctx.lineTo(cx + cos * (innerR + len), cy + sin * (innerR + len));
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawMatteStudioBackdrop(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  topHex: string,
+  bottomHex: string,
+  glowHex?: string,
+  ambientPulse = 0
+): void {
+  const key = `matte_${topHex}_${bottomHex}_${glowHex ?? 'none'}_${width}x${height}`;
+  let cached = bgCache.get(key);
+  if (!cached && typeof document !== 'undefined') {
+    const off = document.createElement('canvas');
+    off.width = width;
+    off.height = height;
+    const oCtx = off.getContext('2d', { alpha: false });
+    if (oCtx) {
+      const grad = oCtx.createLinearGradient(0, 0, 0, height);
+      grad.addColorStop(0, topHex);
+      grad.addColorStop(1, bottomHex);
+      oCtx.fillStyle = grad;
+      oCtx.fillRect(0, 0, width, height);
+      if (glowHex) {
+        const rad = oCtx.createRadialGradient(
+          width * 0.5,
+          height * 0.48,
+          24,
+          width * 0.5,
+          height * 0.48,
+          width * 0.65
+        );
+        rad.addColorStop(0, glowHex);
+        rad.addColorStop(1, 'rgba(0,0,0,0)');
+        oCtx.fillStyle = rad;
+        oCtx.fillRect(0, 0, width, height);
+      }
+      if (bgCache.size > 16) bgCache.clear();
+      bgCache.set(key, off);
+      cached = off;
+    }
+  }
+  if (cached) {
+    ctx.drawImage(cached, 0, 0, width, height);
+  } else {
+    ctx.fillStyle = topHex;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  if (ambientPulse > 0.04) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.14, ambientPulse * 0.11);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+}
+
 export function drawTitleBanner(
   ctx: CanvasRenderingContext2D,
   width: number,
   titleText: string,
   palette: ColorPalette,
-  subtitle?: string
+  subtitle?: string,
+  yCenter = 205
 ): void {
   const trimmed = titleText.trim();
   if (!trimmed && !subtitle) return;
@@ -368,33 +703,22 @@ export function drawTitleBanner(
   ctx.textBaseline = 'middle';
 
   if (trimmed) {
-    const fontSize = trimmed.length > 26 ? 48 : trimmed.length > 18 ? 56 : 64;
+    const fontSize = trimmed.length > 26 ? 48 : trimmed.length > 18 ? 54 : 62;
     ctx.font = `900 ${fontSize}px "Inter", "Segoe UI", system-ui, sans-serif`;
 
-    const textWidth = Math.min(width - 140, ctx.measureText(trimmed).width + 72);
-    const pillX = (width - textWidth) / 2;
-    const pillY = 170;
-    const pillH = 96;
-
-    drawRoundRectPath(ctx, pillX, pillY, textWidth, pillH, 28);
-    ctx.fillStyle = 'rgba(6, 8, 20, 0.62)';
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = palette.border;
-    ctx.stroke();
-
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
-    ctx.strokeText(trimmed, width / 2, pillY + pillH / 2 + 2, width - 170);
+    ctx.lineWidth = 10;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.strokeText(trimmed, width / 2, yCenter, width - 120);
 
     ctx.fillStyle = palette.text;
-    ctx.fillText(trimmed, width / 2, pillY + pillH / 2 + 2, width - 170);
+    ctx.fillText(trimmed, width / 2, yCenter, width - 120);
   }
 
   if (subtitle) {
-    ctx.font = '700 30px "Inter", "Segoe UI", system-ui, sans-serif';
+    ctx.font = '700 28px "Inter", "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = palette.mutedText;
-    ctx.fillText(subtitle, width / 2, 304);
+    ctx.fillText(subtitle, width / 2, yCenter + 54, width - 140);
   }
   ctx.restore();
 }

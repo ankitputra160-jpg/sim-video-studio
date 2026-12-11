@@ -4,15 +4,12 @@ import { SeededRandom } from '../engine/prng';
 import {
   CameraFX,
   drawGlowCircle,
-  drawRoundRectPath,
-  drawStudioBackground,
+  drawMatteStudioBackdrop,
+  drawRadialSpectrum,
   drawTitleBanner,
-  renderFloatingLabels,
   renderParticles,
   spawnParticles,
-  stepFloatingLabels,
   stepParticles,
-  type FloatingLabel,
   type Particle,
 } from './renderHelpers';
 import type { AudioTriggerFn, SimConfig, Simulation } from './types';
@@ -29,8 +26,11 @@ interface EscapeBall {
 
 const CX = 540;
 const CY = 980;
-const OUTER_ARENA_R = 490;
-const MAX_RINGS = 320;
+const CORE_R = 136;
+const INNER_WALL_R = 162;
+const OUTER_WALL_R = 464;
+const VISIBLE_SLOTS = 24;
+const MAX_RINGS = 1520;
 
 export class RingEscapeSim implements Simulation {
   public readonly id = 'ringEscape';
@@ -39,27 +39,26 @@ export class RingEscapeSim implements Simulation {
   private palette!: ColorPalette;
   private fx = new CameraFX();
 
-  // Flat TypedArrays for up to 300+ concentric rings at 60fps
-  private ringCount = 10;
-  private ringR = new Float32Array(MAX_RINGS);
-  private ringThick = new Float32Array(MAX_RINGS);
+  private ringCount = 300;
   private ringGapAngle = new Float32Array(MAX_RINGS);
   private ringGapSpan = new Float32Array(MAX_RINGS);
   private ringRotSpeed = new Float32Array(MAX_RINGS);
   private ringBroken = new Uint8Array(MAX_RINGS);
   private ringFlash = new Float32Array(MAX_RINGS);
-  private ringBreakAnim = new Float32Array(MAX_RINGS);
-  private ringColorIdx = new Uint8Array(MAX_RINGS);
+  private ringSlotR = new Float32Array(VISIBLE_SLOTS);
+  private ringBandSpan = 1;
 
   private balls: EscapeBall[] = [];
   private particles: Particle[] = [];
-  private labels: FloatingLabel[] = [];
 
   private bounceCount = 0;
   private brokenCount = 0;
   private firstUnbrokenIdx = 0;
   private noteStep = 0;
-  private pulse = 0;
+  private timeElapsed = 0;
+  private energyPulse = 0.25;
+  private isClear = false;
+  private lastMuffledSent: boolean | null = null;
   private won = false;
   private outroTimer = 0;
 
@@ -69,108 +68,122 @@ export class RingEscapeSim implements Simulation {
     this.palette = getPalette(config.palette);
     this.fx.reset();
     this.particles = [];
-    this.labels = [];
     this.bounceCount = 0;
     this.brokenCount = 0;
     this.firstUnbrokenIdx = 0;
     this.noteStep = 0;
-    this.pulse = 0;
+    this.timeElapsed = 0;
+    this.energyPulse = 0.25;
+    this.isClear = false;
+    this.lastMuffledSent = null;
     this.won = false;
     this.outroTimer = 0;
 
-    this.ringCount = clamp(Math.round(Number(config.ringCount ?? 12)), 4, 300);
-    const gapDeg = clamp(Number(config.gapSize ?? 48), 20, 95);
+    this.ringCount = clamp(Math.round(Number(config.ringCount ?? 300)), 8, 1500);
+    const gapDeg = clamp(Number(config.gapSize ?? 54), 24, 96);
     const gapSpan = (gapDeg * Math.PI) / 180;
-    const minR = 115;
-    const maxR = 468;
-    const stepR = this.ringCount > 1 ? (maxR - minR) / (this.ringCount - 1) : 0;
 
-    // For high ring counts (>30), arrange aligned wedge bands so multiple rings stream out cleanly!
-    const highCount = this.ringCount > 30;
-    let baseBandGap = this.rng.range(0, Math.PI * 2);
+    // Group high ring counts into cascading staggered vinyl-groove bands
+    const bandSize = this.ringCount <= 20 ? 1 : Math.max(2, Math.round(this.ringCount / 11));
+    this.ringBandSpan = bandSize;
+    let bandGap = this.rng.range(0, Math.PI * 2);
     let bandDir = 1;
 
     for (let i = 0; i < this.ringCount; i++) {
-      this.ringR[i] = minR + i * stepR;
-      this.ringThick[i] = highCount ? clamp(stepR * 0.65, 2.2, 8) : clamp(stepR * 0.34, 7, 15);
-      if (highCount) {
-        if (i % 12 === 0) {
-          baseBandGap = normalizeAngle(baseBandGap + this.rng.range(-0.6, 0.6));
-          bandDir = (Math.floor(i / 12) % 2 === 0 ? 1 : -1);
-        }
-        this.ringGapAngle[i] = normalizeAngle(baseBandGap + (i % 12) * 0.03 * bandDir);
-        this.ringRotSpeed[i] = bandDir * (0.65 + (i / this.ringCount) * 0.65);
-      } else {
-        const dir = i % 2 === 0 ? 1 : -1;
-        this.ringGapAngle[i] = this.rng.range(0, Math.PI * 2);
-        this.ringRotSpeed[i] = dir * (0.65 + (i / this.ringCount) * 0.75 + this.rng.range(-0.15, 0.25));
+      if (i % bandSize === 0) {
+        bandGap = normalizeAngle(bandGap + this.rng.range(-0.52, 0.52));
+        bandDir = Math.floor(i / bandSize) % 2 === 0 ? 1 : -1;
       }
-      this.ringGapSpan[i] = gapSpan * (1 + (i / this.ringCount) * 0.14);
+      const inBandIdx = i % bandSize;
+      // Sleek staircase edge offset along gaps just like vinyl equalizer grooves
+      const microOffset = (inBandIdx - bandSize * 0.5) * 0.018 * bandDir + this.rng.range(-0.04, 0.04);
+      this.ringGapAngle[i] = normalizeAngle(bandGap + microOffset);
+      this.ringRotSpeed[i] = bandDir * (0.78 + (inBandIdx / Math.max(1, bandSize)) * 0.28 + this.rng.range(-0.06, 0.08));
+      this.ringGapSpan[i] = gapSpan * (1 + (i / this.ringCount) * 0.12);
       this.ringBroken[i] = 0;
       this.ringFlash[i] = 0;
-      this.ringBreakAnim[i] = 0;
-      this.ringColorIdx[i] = i % this.palette.colors.length;
     }
 
-    const ballCount = clamp(Math.round(Number(config.ballCount ?? 1)), 1, 16);
-    const ballSize = clamp(Number(config.ballSize ?? 18 - Math.min(8, ballCount * 0.6)), 8, 30);
+    const slotStep = (OUTER_WALL_R - INNER_WALL_R) / Math.max(1, VISIBLE_SLOTS - 1);
+    for (let s = 0; s < VISIBLE_SLOTS; s++) {
+      this.ringSlotR[s] = INNER_WALL_R + s * slotStep;
+    }
+
+    const ballCount = clamp(Math.round(Number(config.ballCount ?? 1)), 1, 8);
+    const ballSize = clamp(Number(config.ballSize ?? 17), 10, 28);
     this.balls = [];
     for (let i = 0; i < ballCount; i++) {
-      const angle = this.rng.range(0, Math.PI * 2);
-      const launchSpeed = (370 + this.rng.range(0, 140)) * clamp(config.speed, 0.3, 2.5);
-      const offsetR = ballCount > 1 ? 26 : 0;
-      const spawnAngle = (i / ballCount) * Math.PI * 2;
+      const a = this.rng.range(0, Math.PI * 2);
+      const launchSpeed = (410 + this.rng.range(0, 120)) * clamp(config.speed, 0.4, 2.5);
+      const spawnA = (i / ballCount) * Math.PI * 2;
+      const offsetR = ballCount > 1 ? 34 : 0;
       this.balls.push({
-        x: CX + Math.cos(spawnAngle) * offsetR,
-        y: CY - 18 + Math.sin(spawnAngle) * offsetR,
-        vx: Math.cos(angle) * launchSpeed,
-        vy: Math.sin(angle) * launchSpeed - 90,
+        x: CX + Math.cos(spawnA) * offsetR,
+        y: CY - 24 + Math.sin(spawnA) * offsetR,
+        vx: Math.cos(a) * launchSpeed,
+        vy: Math.sin(a) * launchSpeed - 80,
         radius: ballSize,
-        color: this.palette.colors[(i * 2) % this.palette.colors.length],
+        color: i === 0 ? '#fff5f8' : this.palette.colors[(i * 2) % this.palette.colors.length],
         trail: [],
       });
     }
   }
 
   isFinished(): boolean {
-    return this.won && this.outroTimer >= 1.3;
+    return this.won && this.outroTimer >= 1.35;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
+    if (this.lastMuffledSent === null) {
+      audioTrigger({ type: 'muffle', muffled: true });
+      this.lastMuffledSent = true;
+    }
+
+    this.timeElapsed += dt;
     if (this.won) {
       this.outroTimer += dt;
     }
+
     const effDt = this.fx.step(dt, () => this.rng.next());
+    this.energyPulse = Math.max(this.isClear ? 0.55 : 0.16, this.energyPulse - dt * 2.4);
 
-    this.pulse = Math.max(0, this.pulse - dt * 3.5);
-    const speedMult = clamp(this.config.speed, 0.25, 3);
-    const gravity = this.config.gravity * 900;
-    const restitution = clamp(this.config.bounce, 0.4, 1.18);
-    const growthRate = clamp(Number(this.config.growthRate ?? 0.015), 0, 0.06);
-    const trailMax = this.balls.length > 6 ? 10 : clamp(Math.round(Number(this.config.trailLength ?? 20)), 0, 24);
+    const speedMult = clamp(this.config.speed, 0.3, 3.0);
+    const gravity = this.config.gravity * 880;
+    const restitution = clamp(this.config.bounce, 0.5, 1.15);
+    const growthRate = clamp(Number(this.config.growthRate ?? 0.008), 0, 0.05);
+    const trailMax = this.balls.length > 4 ? 10 : clamp(Math.round(Number(this.config.trailLength ?? 18)), 0, 24);
+    const slotStep = (OUTER_WALL_R - INNER_WALL_R) / Math.max(1, VISIBLE_SLOTS - 1);
 
-    for (let i = 0; i < this.ringCount; i++) {
+    // Rotate active visible conveyor rings cleanly (faster near completion for climax!)
+    const activeEnd = Math.min(this.ringCount, this.firstUnbrokenIdx + VISIBLE_SLOTS + this.ringBandSpan);
+    for (let i = this.firstUnbrokenIdx; i < activeEnd; i++) {
       if (this.ringBroken[i] === 0) {
-        this.ringGapAngle[i] = normalizeAngle(this.ringGapAngle[i] + this.ringRotSpeed[i] * speedMult * effDt);
-        if (this.ringFlash[i] > 0) this.ringFlash[i] = Math.max(0, this.ringFlash[i] - dt * 4);
-      } else if (this.ringBreakAnim[i] < 1) {
-        this.ringBreakAnim[i] = Math.min(1, this.ringBreakAnim[i] + dt * 2.6);
+        this.ringGapAngle[i] = normalizeAngle(
+          this.ringGapAngle[i] + this.ringRotSpeed[i] * speedMult * effDt
+        );
+        if (this.ringFlash[i] > 0) {
+          this.ringFlash[i] = Math.max(0, this.ringFlash[i] - dt * 4.5);
+        }
       }
     }
 
-    while (this.firstUnbrokenIdx < this.ringCount && this.ringBroken[this.firstUnbrokenIdx] === 1) {
-      this.firstUnbrokenIdx++;
+    // Smooth spring contraction of visible groove radii
+    for (let s = 0; s < VISIBLE_SLOTS; s++) {
+      const targetR = INNER_WALL_R + s * slotStep;
+      this.ringSlotR[s] += (targetR - this.ringSlotR[s]) * Math.min(1, dt * 14);
     }
+
+    let anyClearThisStep = false;
 
     for (const ball of this.balls) {
       ball.vy += gravity * effDt;
 
-      const maxSpeed = 1450 * speedMult;
-      const curSpeed = Math.hypot(ball.vx, ball.vy);
-      if (curSpeed > maxSpeed) {
-        const s = maxSpeed / curSpeed;
-        ball.vx *= s;
-        ball.vy *= s;
+      const maxSpeed = 1400 * speedMult;
+      const curSp = Math.hypot(ball.vx, ball.vy);
+      if (curSp > maxSpeed) {
+        const sc = maxSpeed / curSp;
+        ball.vx *= sc;
+        ball.vy *= sc;
       }
 
       ball.x += ball.vx * effDt;
@@ -180,156 +193,188 @@ export class RingEscapeSim implements Simulation {
       const dy = ball.y - CY;
       const dist = Math.hypot(dx, dy);
       const theta = normalizeAngle(Math.atan2(dy, dx));
-      const pan = clamp((ball.x - CX) / 480, -0.85, 0.85);
+      const pan = clamp(dx / 460, -0.85, 0.85);
 
       if (this.firstUnbrokenIdx < this.ringCount) {
-        // Handle cascading breaks when multiple tight rings are crossed in one sub-step
-        while (this.firstUnbrokenIdx < this.ringCount) {
-          const ri = this.firstUnbrokenIdx;
-          const r = this.ringR[ri];
-          const thick = this.ringThick[ri];
-          const innerWall = r - thick * 0.5;
-          const outerWall = r + thick * 0.5;
-          const gapStart = normalizeAngle(this.ringGapAngle[ri] - this.ringGapSpan[ri] * 0.5);
-          const inGap = isAngleInArc(theta, gapStart, this.ringGapSpan[ri]);
+        const innerR = this.ringSlotR[0];
+        const ri = this.firstUnbrokenIdx;
+        const progressiveGap = this.ringGapSpan[ri] + clamp((this.timeElapsed - 10) * 0.065, 0, 0.95);
+        const gapStart = normalizeAngle(this.ringGapAngle[ri] - progressiveGap * 0.5);
+        const inGap = isAngleInArc(theta, gapStart, progressiveGap);
 
-          if (inGap && dist >= outerWall) {
-            this.ringBroken[ri] = 1;
+        if (dist > innerR - 2 && inGap) {
+          anyClearThisStep = true;
+        }
+
+        // Check if ball cleared through the innermost gap into the corridor
+        if (inGap && dist >= innerR + 4) {
+          let cascade = 0;
+          const maxCascade = Math.max(1, this.ringBandSpan);
+          while (this.firstUnbrokenIdx < this.ringCount && cascade < maxCascade) {
+            const idx = this.firstUnbrokenIdx;
+            const gSpan = this.ringGapSpan[idx] + clamp((this.timeElapsed - 10) * 0.065, 0, 0.95);
+            const gStart = normalizeAngle(this.ringGapAngle[idx] - gSpan * 0.5);
+            if (!isAngleInArc(theta, gStart, gSpan * 1.35)) break;
+            this.ringBroken[idx] = 1;
             this.brokenCount++;
             this.firstUnbrokenIdx++;
-            this.pulse = 0.85;
-            this.noteStep++;
+            cascade++;
+          }
 
-            if (this.ringCount <= 40 || (ri & 3) === 0) {
-              this.fx.addShake(this.ringCount > 40 ? 4 : 7);
-              const color = this.palette.colors[this.ringColorIdx[ri]];
-              const pCount = this.ringCount > 40 ? 6 : 16;
-              for (let k = 0; k < pCount; k++) {
-                const a = (k / pCount) * Math.PI * 2;
-                spawnParticles(
-                  this.particles,
-                  CX + Math.cos(a) * r,
-                  CY + Math.sin(a) * r,
-                  color,
-                  1,
-                  () => this.rng.next(),
-                  90,
-                  320,
-                  3,
-                  6.5,
-                  0.55
-                );
-              }
-              audioTrigger({
-                type: 'ringBreak',
-                intensity: 0.85,
-                noteIndex: this.noteStep,
-                pan,
-              });
+          if (cascade > 0) {
+            // Pull conveyor radii slightly outward so remaining grooves snap inward cleanly
+            for (let s = 0; s < VISIBLE_SLOTS; s++) {
+              this.ringSlotR[s] += slotStep * Math.min(2.2, cascade * 0.7);
             }
+            this.energyPulse = 1.0;
+            this.noteStep++;
+            this.fx.addShake(4.5);
+
+            spawnParticles(
+              this.particles,
+              CX + Math.cos(theta) * innerR,
+              CY + Math.sin(theta) * innerR,
+              this.palette.accent,
+              8,
+              () => this.rng.next(),
+              120,
+              360,
+              2.5,
+              5.5,
+              0.48
+            );
+
+            audioTrigger({
+              type: 'ringBreak',
+              intensity: 0.72,
+              noteIndex: this.noteStep,
+              pan,
+            });
 
             if (this.brokenCount >= this.ringCount && !this.won) {
               this.won = true;
+              anyClearThisStep = true;
               this.fx.addShake(15);
-              this.fx.triggerSlowMo(0.6, 0.42);
-              audioTrigger({ type: 'win', intensity: 1, noteIndex: this.noteStep + 2, pan: 0 });
-              this.labels.push({
-                x: CX,
-                y: CY,
-                vy: -50,
-                text: 'ALL RINGS ESCAPED!',
-                color: this.palette.accent,
-                size: 58,
-                life: 1.6,
-                maxLife: 1.6,
-              });
-              break;
-            }
-          } else if (!inGap && dist + ball.radius >= innerWall && dist < outerWall + ball.radius) {
-            const nx = dist > 1e-5 ? -dx / dist : 0;
-            const ny = dist > 1e-5 ? -dy / dist : -1;
-            ball.x = CX - nx * Math.max(0, innerWall - ball.radius);
-            ball.y = CY - ny * Math.max(0, innerWall - ball.radius);
-
-            const vDotN = ball.vx * nx + ball.vy * ny;
-            if (vDotN < 0) {
-              const tx = -ny;
-              const ty = nx;
-              const ringTangential = this.ringRotSpeed[ri] * speedMult * r * 0.14;
-
-              ball.vx -= (1 + restitution) * vDotN * nx;
-              ball.vy -= (1 + restitution) * vDotN * ny;
-              ball.vx += tx * ringTangential + this.rng.range(-18, 18);
-              ball.vy += ty * ringTangential;
-
-              const minBounce = 360 * speedMult;
-              const sp = Math.hypot(ball.vx, ball.vy);
-              if (sp < minBounce && sp > 1e-4) {
-                ball.vx = (ball.vx / sp) * minBounce;
-                ball.vy = (ball.vy / sp) * minBounce;
-              }
-
-              if (growthRate > 0) {
-                const maxAllowedR = Math.min(34, r * this.ringGapSpan[ri] * 0.28);
-                ball.radius = Math.min(maxAllowedR, ball.radius * (1 + growthRate));
-              }
-
-              this.ringFlash[ri] = 1;
-              this.bounceCount++;
-              this.noteStep++;
-              this.pulse = Math.max(this.pulse, 0.35);
-
+              this.fx.triggerSlowMo(0.65, 0.42);
+              audioTrigger({ type: 'muffle', muffled: false });
+              this.lastMuffledSent = false;
+              audioTrigger({ type: 'win', intensity: 1, noteIndex: this.noteStep + 3, pan: 0 });
               spawnParticles(
                 this.particles,
-                CX - nx * innerWall,
-                CY - ny * innerWall,
-                this.palette.colors[this.ringColorIdx[ri]],
-                5,
+                CX,
+                CY,
+                this.palette.accent,
+                48,
                 () => this.rng.next(),
-                120,
-                340,
-                2.5,
-                6,
-                0.42
+                180,
+                620,
+                4,
+                9,
+                1.05
               );
+            }
+          }
 
+          // Rebound inside the outer sector pocket so ball dives in and out dramatically
+          const outerPocketR =
+            this.firstUnbrokenIdx < this.ringCount
+              ? Math.min(OUTER_WALL_R - 14, innerR + 135)
+              : OUTER_WALL_R - ball.radius;
+          if (dist + ball.radius >= outerPocketR) {
+            const nx = dist > 1e-5 ? -dx / dist : 0;
+            const ny = dist > 1e-5 ? -dy / dist : -1;
+            ball.x = CX - nx * (outerPocketR - ball.radius);
+            ball.y = CY - ny * (outerPocketR - ball.radius);
+            const vDotN = ball.vx * nx + ball.vy * ny;
+            if (vDotN < 0) {
+              ball.vx -= (1 + restitution) * vDotN * nx;
+              ball.vy -= (1 + restitution) * vDotN * ny;
+              const tx = -ny;
+              const ty = nx;
+              ball.vx += tx * this.rng.range(-90, 90);
+              ball.vy += ty * this.rng.range(-90, 90);
+              this.bounceCount++;
               audioTrigger({
                 type: 'bounce',
-                intensity: clamp(Math.abs(vDotN) / 850, 0.3, 1),
-                noteIndex: this.noteStep,
+                intensity: 0.65,
+                noteIndex: ++this.noteStep,
                 pan,
               });
             }
-            break;
-          } else {
-            break;
+          }
+        } else if (!inGap && dist + ball.radius >= innerR) {
+          const nx = dist > 1e-5 ? -dx / dist : 0;
+          const ny = dist > 1e-5 ? -dy / dist : -1;
+          ball.x = CX - nx * Math.max(20, innerR - ball.radius);
+          ball.y = CY - ny * Math.max(20, innerR - ball.radius);
+
+          const vDotN = ball.vx * nx + ball.vy * ny;
+          if (vDotN < 0) {
+            const tx = -ny;
+            const ty = nx;
+            const spinKick = this.ringRotSpeed[ri] * speedMult * 46;
+            ball.vx -= (1 + restitution) * vDotN * nx;
+            ball.vy -= (1 + restitution) * vDotN * ny;
+            ball.vx += tx * spinKick + this.rng.range(-24, 24);
+            ball.vy += ty * spinKick;
+
+            const minBounce = 520 * speedMult;
+            const sp = Math.hypot(ball.vx, ball.vy);
+            if (sp < minBounce && sp > 1e-4) {
+              ball.vx = (ball.vx / sp) * minBounce;
+              ball.vy = (ball.vy / sp) * minBounce;
+            }
+
+            if (growthRate > 0) {
+              ball.radius = Math.min(28, ball.radius * (1 + growthRate * 0.35));
+            }
+
+            this.ringFlash[ri] = 1;
+            this.bounceCount++;
+            this.noteStep++;
+            this.energyPulse = Math.max(this.energyPulse, 0.42);
+
+            spawnParticles(
+              this.particles,
+              CX - nx * innerR,
+              CY - ny * innerR,
+              this.palette.colors[0],
+              4,
+              () => this.rng.next(),
+              90,
+              280,
+              2,
+              4.5,
+              0.35
+            );
+
+            audioTrigger({
+              type: 'bounce',
+              intensity: clamp(Math.abs(vDotN) / 850, 0.3, 1),
+              noteIndex: this.noteStep,
+              pan,
+            });
           }
         }
       } else {
-        if (dist + ball.radius >= OUTER_ARENA_R) {
+        anyClearThisStep = true;
+        if (dist + ball.radius >= OUTER_WALL_R) {
           const nx = dist > 1e-5 ? -dx / dist : 0;
           const ny = dist > 1e-5 ? -dy / dist : -1;
-          ball.x = CX - nx * (OUTER_ARENA_R - ball.radius);
-          ball.y = CY - ny * (OUTER_ARENA_R - ball.radius);
+          ball.x = CX - nx * (OUTER_WALL_R - ball.radius);
+          ball.y = CY - ny * (OUTER_WALL_R - ball.radius);
           const vDotN = ball.vx * nx + ball.vy * ny;
           if (vDotN < 0) {
             ball.vx -= (1 + Math.min(1.02, restitution)) * vDotN * nx;
             ball.vy -= (1 + Math.min(1.02, restitution)) * vDotN * ny;
             this.bounceCount++;
-            this.noteStep++;
-            audioTrigger({
-              type: 'bounce',
-              intensity: clamp(Math.abs(vDotN) / 900, 0.3, 1),
-              noteIndex: this.noteStep,
-              pan,
-            });
           }
         }
       }
 
       if (trailMax > 0) {
         const last = ball.trail[ball.trail.length - 1];
-        if (!last || Math.hypot(ball.x - last.x, ball.y - last.y) > 5) {
+        if (!last || Math.hypot(ball.x - last.x, ball.y - last.y) > 4) {
           ball.trail.push({ x: ball.x, y: ball.y });
           if (ball.trail.length > trailMax) {
             ball.trail.shift();
@@ -340,8 +385,14 @@ export class RingEscapeSim implements Simulation {
       }
     }
 
-    stepParticles(this.particles, effDt, gravity * 0.35);
-    stepFloatingLabels(this.labels, dt);
+    this.isClear = this.won || anyClearThisStep;
+    const nextMuffled = !this.isClear;
+    if (nextMuffled !== this.lastMuffledSent) {
+      this.lastMuffledSent = nextMuffled;
+      audioTrigger({ type: 'muffle', muffled: nextMuffled });
+    }
+
+    stepParticles(this.particles, effDt, gravity * 0.25);
   }
 
   render(ctx: CanvasRenderingContext2D, width: number, height: number): void {
@@ -350,66 +401,94 @@ export class RingEscapeSim implements Simulation {
       ctx.scale(width / 1080, height / 1920);
     }
 
-    drawStudioBackground(ctx, 1080, 1920, this.palette, this.pulse);
+    drawMatteStudioBackdrop(
+      ctx,
+      1080,
+      1920,
+      '#0b080d',
+      '#060508',
+      this.isClear ? 'rgba(244, 63, 94, 0.14)' : 'rgba(180, 90, 50, 0.09)',
+      this.isClear ? this.energyPulse * 0.25 : 0
+    );
 
     ctx.save();
     this.fx.applyShake(ctx);
 
-    if (this.won) {
-      ctx.save();
-      ctx.strokeStyle = `${this.palette.accent}55`;
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(CX, CY, OUTER_ARENA_R, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
+    const remaining = Math.max(0, this.ringCount - this.brokenCount);
+    const progress = this.ringCount > 0 ? this.brokenCount / this.ringCount : 1;
+
+    // 1. Sleek vinyl-groove concentric rings with outer fade-out vignette
+    const visibleToDraw = Math.min(VISIBLE_SLOTS, remaining);
+    if (visibleToDraw > 0) {
+      ctx.lineCap = 'butt';
+      for (let s = visibleToDraw - 1; s >= 0; s--) {
+        const ri = this.firstUnbrokenIdx + s;
+        if (ri >= this.ringCount) continue;
+
+        const r = this.ringSlotR[s];
+        const fadeOut = clamp(1 - Math.pow(s / VISIBLE_SLOTS, 1.85), 0.06, 1);
+        const gapHalf = this.ringGapSpan[ri] * 0.5;
+        const startA = this.ringGapAngle[ri] + gapHalf;
+        const endA = this.ringGapAngle[ri] - gapHalf + Math.PI * 2;
+        const flash = this.ringFlash[ri];
+
+        // Warm copper-terracotta shifting smoothly toward luminous gold as count nears 0
+        const hue = 16 + progress * 28 + (s % 4) * 2;
+        const light = 46 + (1 - s / VISIBLE_SLOTS) * 18 + flash * 35;
+
+        ctx.globalAlpha = fadeOut;
+        ctx.lineWidth = s < 3 ? 6.2 : 4.8;
+        ctx.strokeStyle = flash > 0.25 ? '#ffe4ec' : `hsl(${hue}, 82%, ${light}%)`;
+        ctx.beginPath();
+        ctx.arc(CX, CY, r, startA, endA);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
     }
 
-    // Center bold countdown watermark inside rings
-    const remaining = this.ringCount - this.brokenCount;
-    if (!this.won && this.ringCount >= 10) {
-      ctx.save();
-      ctx.globalAlpha = 0.18;
-      ctx.fillStyle = this.palette.text;
-      ctx.font = '900 130px "Inter", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(remaining), CX, CY);
-      ctx.restore();
-    }
+    // 2. Center chamber + live audio spectrum visualizer ring + crisp countdown
+    ctx.save();
+    ctx.fillStyle = this.isClear ? 'rgba(20, 10, 18, 0.92)' : 'rgba(26, 16, 12, 0.88)';
+    ctx.beginPath();
+    ctx.arc(CX, CY, CORE_R, 0, Math.PI * 2);
+    ctx.fill();
 
-    ctx.lineCap = 'round';
-    for (let i = this.ringCount - 1; i >= 0; i--) {
-      const broken = this.ringBroken[i] === 1;
-      const breakAnim = this.ringBreakAnim[i];
-      if (broken && breakAnim >= 1) continue;
+    // Inner spectrum equalizer bars
+    drawRadialSpectrum(
+      ctx,
+      CX,
+      CY,
+      CORE_R - 26,
+      this.timeElapsed * (this.isClear ? 3.2 : 1.1),
+      this.isClear ? 0.85 + this.energyPulse * 0.45 : 0.26,
+      this.isClear ? '#fb7185' : '#9c5b43',
+      84,
+      this.isClear ? 22 : 10
+    );
 
-      const gapHalf = this.ringGapSpan[i] * 0.5;
-      const startAngle = this.ringGapAngle[i] + gapHalf;
-      const endAngle = this.ringGapAngle[i] - gapHalf + Math.PI * 2;
-      const r = broken ? this.ringR[i] + breakAnim * 65 : this.ringR[i];
-      const alpha = broken ? 1 - breakAnim : 1;
-      const color = this.palette.colors[this.ringColorIdx[i]];
-      const flash = this.ringFlash[i];
+    ctx.strokeStyle = this.isClear ? '#fda4af' : 'rgba(235, 165, 120, 0.45)';
+    ctx.lineWidth = this.isClear ? 5 : 3;
+    ctx.beginPath();
+    ctx.arc(CX, CY, CORE_R, 0, Math.PI * 2);
+    ctx.stroke();
 
-      ctx.globalAlpha = alpha;
-      ctx.lineWidth = this.ringThick[i];
-      ctx.strokeStyle = flash > 0.25 ? '#ffffff' : color;
-      ctx.beginPath();
-      ctx.arc(CX, CY, r, startAngle, endAngle);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
+    ctx.fillStyle = this.won ? '#fef08a' : '#f4f4f5';
+    ctx.font = '900 108px "Inter", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(remaining), CX, CY + 4);
+    ctx.restore();
 
+    // 3. Tapered comet tail + glossy white-pink orb
     for (const ball of this.balls) {
       if (ball.trail.length > 1) {
         ctx.save();
         ctx.lineCap = 'round';
-        ctx.strokeStyle = ball.color;
         for (let i = 1; i < ball.trail.length; i++) {
           const t = i / ball.trail.length;
-          ctx.globalAlpha = t * 0.42;
-          ctx.lineWidth = Math.max(2, ball.radius * 1.45 * t);
+          ctx.globalAlpha = t * 0.65;
+          ctx.strokeStyle = '#f43f5e';
+          ctx.lineWidth = Math.max(2, ball.radius * 1.15 * t);
           ctx.beginPath();
           ctx.moveTo(ball.trail[i - 1].x, ball.trail[i - 1].y);
           ctx.lineTo(ball.trail[i].x, ball.trail[i].y);
@@ -418,36 +497,38 @@ export class RingEscapeSim implements Simulation {
         ctx.restore();
       }
 
-      drawGlowCircle(ctx, ball.x, ball.y, ball.radius, ball.color, 1.65, 0.85);
+      drawGlowCircle(ctx, ball.x, ball.y, ball.radius + 2, '#f43f5e', 2.0, 0.55);
       ctx.save();
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.fillStyle = '#fff7f9';
       ctx.beginPath();
-      ctx.arc(ball.x - ball.radius * 0.28, ball.y - ball.radius * 0.28, ball.radius * 0.32, 0, Math.PI * 2);
+      ctx.arc(ball.x, ball.y, ball.radius * 0.82, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
     renderParticles(ctx, this.particles);
-    renderFloatingLabels(ctx, this.labels);
     ctx.restore();
 
-    const sub = this.won
-      ? `ALL ${this.ringCount} RINGS ESCAPED!`
-      : `RINGS LEFT: ${remaining}  •  BOUNCES: ${this.bounceCount}`;
-    drawTitleBanner(ctx, 1080, this.config.titleText, this.palette, sub);
+    // 4. Clean Vidirexa-style Hook Title + "— MUFFLED / CLEAR —" live status divider
+    const title = this.config.titleText?.trim() || 'It only sounds right outside';
+    drawTitleBanner(ctx, 1080, title, this.palette, undefined, 210);
 
-    const progress = this.ringCount > 0 ? this.brokenCount / this.ringCount : 1;
-    const barW = 540;
-    const barH = 14;
-    const barX = (1080 - barW) / 2;
-    const barY = 1540;
+    const statusLabel = this.isClear ? 'CLEAR' : 'MUFFLED';
+    const statusColor = this.isClear ? '#fb7185' : '#9c5b43';
     ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    drawRoundRectPath(ctx, barX, barY, barW, barH, 7);
-    ctx.fill();
-    ctx.fillStyle = this.palette.accent;
-    drawRoundRectPath(ctx, barX, barY, Math.max(14, barW * progress), barH, 7);
-    ctx.fill();
+    ctx.fillStyle = statusColor;
+    ctx.strokeStyle = this.isClear ? 'rgba(251, 113, 133, 0.45)' : 'rgba(156, 91, 67, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(360, 278);
+    ctx.lineTo(445, 278);
+    ctx.moveTo(635, 278);
+    ctx.lineTo(720, 278);
+    ctx.stroke();
+    ctx.font = '800 28px "Inter", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(statusLabel, CX, 278);
     ctx.restore();
 
     ctx.restore();
