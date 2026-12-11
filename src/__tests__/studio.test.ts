@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getScaleFrequency, MUSICAL_SCALES } from '../engine/audio';
+import { getScaleFrequency, MUSICAL_SCALES, scheduleBackgroundBed } from '../engine/audio';
 import {
   isAngleInArc,
   normalizeAngle,
@@ -38,6 +38,54 @@ function createMockCanvas2D(): CanvasRenderingContext2D {
   };
   return new Proxy({}, handler) as unknown as CanvasRenderingContext2D;
 }
+
+function createMockAudioContext(): { ctx: BaseAudioContext; startedCount: () => number } {
+  let starts = 0;
+  const makeParam = () => ({
+    value: 0,
+    setValueAtTime: () => {},
+    linearRampToValueAtTime: () => {},
+    exponentialRampToValueAtTime: () => {},
+  });
+  const makeNode = () => ({
+    type: 'sine',
+    frequency: makeParam(),
+    Q: makeParam(),
+    gain: makeParam(),
+    pan: makeParam(),
+    buffer: null,
+    connect: () => {},
+    start: () => {
+      starts++;
+    },
+    stop: () => {},
+  });
+  const ctx = {
+    sampleRate: 48000,
+    createBuffer: (_ch: number, len: number) => ({
+      getChannelData: () => new Float32Array(len),
+    }),
+    createOscillator: makeNode,
+    createGain: makeNode,
+    createBiquadFilter: makeNode,
+    createStereoPanner: makeNode,
+    createBufferSource: makeNode,
+  } as unknown as BaseAudioContext;
+  return { ctx, startedCount: () => starts };
+}
+
+const ALL_SIM_IDS = [
+  'ringEscape',
+  'marbleRace',
+  'ballBattle',
+  'shapeMerger',
+  'pianoRain',
+  'glassShatter',
+  'lineArena',
+  'ballDoubler',
+  'spiralShatter',
+  'brickBuild',
+] as const;
 
 describe('PRNG (mulberry32)', () => {
   it('produces identical deterministic sequences for the same seed', () => {
@@ -102,7 +150,7 @@ describe('PhysicsRunner & 2D Collision Math', () => {
     const runner = new PhysicsRunner({ fps: 60, subSteps: 6 });
     let frames = 0;
     frames += runner.advanceRealtime(0.05, () => {});
-    expect(frames).toBe(3); // 3 * (1/60) = 0.05s
+    expect(frames).toBe(3);
     expect(runner.frameCount).toBe(3);
   });
 
@@ -133,11 +181,15 @@ describe('PhysicsRunner & 2D Collision Math', () => {
   });
 });
 
-describe('Simulation Plugin Registry & Frame-for-Frame Determinism', () => {
-  it('lists all 4 required simulation plugins with valid schemas', () => {
+describe('Simulation Plugin Registry (10 Games) & Frame-for-Frame Determinism', () => {
+  it('lists all 10 simulation plugins with valid schemas and sound profiles', () => {
     const plugins = listSimPlugins();
     const ids = plugins.map((p) => p.id);
-    expect(ids).toEqual(['ringEscape', 'marbleRace', 'ballBattle', 'shapeMerger']);
+    expect(ids).toEqual([...ALL_SIM_IDS]);
+    expect(plugins.length).toBe(10);
+
+    const profiles = new Set(plugins.map((p) => p.soundProfile));
+    expect(profiles.size).toBeGreaterThanOrEqual(6);
 
     for (const plugin of plugins) {
       const cfg = getDefaultConfig(plugin.id);
@@ -150,7 +202,7 @@ describe('Simulation Plugin Registry & Frame-for-Frame Determinism', () => {
     }
   });
 
-  it.each(['ringEscape', 'marbleRace', 'ballBattle', 'shapeMerger'])(
+  it.each(ALL_SIM_IDS)(
     '%s produces bit-for-bit identical audio events and renders cleanly across runs',
     (simId) => {
       const plugin = getSimPlugin(simId);
@@ -188,7 +240,7 @@ describe('Simulation Plugin Registry & Frame-for-Frame Determinism', () => {
   );
 });
 
-describe('Musical Scale Audio Math', () => {
+describe('Musical Scale & Always-On Background Bed Audio', () => {
   it('computes finite ascending frequencies across all scales', () => {
     for (const scaleId of Object.keys(MUSICAL_SCALES)) {
       const f0 = getScaleFrequency(0, scaleId);
@@ -199,5 +251,13 @@ describe('Musical Scale Audio Math', () => {
       expect(f1).toBeGreaterThan(f0);
       expect(f4).toBeGreaterThan(f1);
     }
+  });
+
+  it('schedules continuous rhythmic/melodic voices across the full duration', () => {
+    const { ctx, startedCount } = createMockAudioContext();
+    const dest = {} as AudioNode;
+    scheduleBackgroundBed(ctx, dest, 5, 'pentatonic', 'harmonic');
+    // 5 seconds @ 0.25s steps = 20 steps, each has arp + sub/shaker = ~40 scheduled oscillators/sources
+    expect(startedCount()).toBeGreaterThanOrEqual(35);
   });
 });

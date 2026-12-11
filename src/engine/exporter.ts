@@ -1,6 +1,12 @@
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
-import type { SimConfig, Simulation } from '../sims/types';
-import { createMasterBus, renderOfflineAudio, scheduleSynthVoice, type AudioEventRecord } from './audio';
+import type { SimConfig, Simulation, SoundProfile } from '../sims/types';
+import {
+  createMasterBus,
+  renderOfflineAudio,
+  scheduleBackgroundBed,
+  scheduleSynthVoice,
+  type AudioEventRecord,
+} from './audio';
 import { PhysicsRunner } from './physics';
 
 export const VIDEO_WIDTH = 1080;
@@ -26,6 +32,8 @@ export interface ExportResult {
   method: 'webcodecs' | 'mediarecorder';
   durationSec: number;
   totalFrames: number;
+  audioCodec?: 'aac' | 'opus' | null;
+  audioRms?: number;
   thumbnailDataUrl?: string;
 }
 
@@ -42,6 +50,7 @@ export interface ExportOptions {
   createSimulation: () => Simulation;
   seed: number;
   config: SimConfig;
+  soundProfile?: SoundProfile;
   subSteps?: number;
   onProgress?: (progress: ExportProgress) => void;
   signal?: AbortSignal;
@@ -82,6 +91,7 @@ async function findSupportedAudioCodec(): Promise<{
   muxerCodec: 'aac' | 'opus';
   encoderCodec: string;
   sampleRate: number;
+  bitrate: number;
   chunkFrames: number;
 } | null> {
   if (typeof AudioEncoder === 'undefined' || typeof AudioEncoder.isConfigSupported !== 'function') {
@@ -96,7 +106,8 @@ async function findSupportedAudioCodec(): Promise<{
     chunkFrames: number;
   }> = [
     { muxerCodec: 'aac', encoderCodec: 'mp4a.40.2', sampleRate: 48000, bitrate: 192_000, chunkFrames: 1024 },
-    { muxerCodec: 'aac', encoderCodec: 'mp4a.40.2', sampleRate: 44100, bitrate: 192_000, chunkFrames: 1024 },
+    { muxerCodec: 'aac', encoderCodec: 'mp4a.40.2', sampleRate: 48000, bitrate: 128_000, chunkFrames: 1024 },
+    { muxerCodec: 'aac', encoderCodec: 'mp4a.40.2', sampleRate: 44100, bitrate: 160_000, chunkFrames: 1024 },
     { muxerCodec: 'opus', encoderCodec: 'opus', sampleRate: 48000, bitrate: 128_000, chunkFrames: 960 },
   ];
 
@@ -109,12 +120,7 @@ async function findSupportedAudioCodec(): Promise<{
         bitrate: cand.bitrate,
       });
       if (support.supported) {
-        return {
-          muxerCodec: cand.muxerCodec,
-          encoderCodec: cand.encoderCodec,
-          sampleRate: cand.sampleRate,
-          chunkFrames: cand.chunkFrames,
-        };
+        return cand;
       }
     } catch {
       // Try next candidate
@@ -170,6 +176,20 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
+function computeAudioBufferRms(buffer: AudioBuffer): number {
+  const ch0 = buffer.getChannelData(0);
+  if (ch0.length === 0) return 0;
+  let sumSq = 0;
+  const stride = Math.max(1, Math.floor(ch0.length / 16000));
+  let count = 0;
+  for (let i = 0; i < ch0.length; i += stride) {
+    const s = ch0[i];
+    sumSq += s * s;
+    count++;
+  }
+  return count > 0 ? Math.sqrt(sumSq / count) : 0;
+}
+
 async function encodeWithWebCodecs(
   options: ExportOptions,
   caps: ExportCapabilities
@@ -178,6 +198,7 @@ async function encodeWithWebCodecs(
   const subSteps = options.subSteps ?? DEFAULT_SUBSTEPS;
   const durationSec = Math.max(1, config.duration);
   const totalFrames = Math.max(1, Math.round(durationSec * VIDEO_FPS));
+  const soundProfile: SoundProfile = options.soundProfile ?? config.soundProfile ?? 'harmonic';
   const audioSupport = await findSupportedAudioCodec();
 
   const canvas = document.createElement('canvas');
@@ -238,7 +259,7 @@ async function encodeWithWebCodecs(
       codec: audioSupport.encoderCodec,
       sampleRate: audioSupport.sampleRate,
       numberOfChannels: 2,
-      bitrate: audioSupport.muxerCodec === 'aac' ? 192_000 : 128_000,
+      bitrate: audioSupport.bitrate,
     });
   }
 
@@ -251,6 +272,7 @@ async function encodeWithWebCodecs(
 
   const startMs = performance.now();
   const frameDurationUs = Math.round(1_000_000 / VIDEO_FPS);
+  let audioRms = 0;
 
   try {
     for (let f = 0; f < totalFrames; f++) {
@@ -283,7 +305,6 @@ async function encodeWithWebCodecs(
         frame.close();
       }
 
-      // Backpressure so encoder queue never balloons memory
       while (videoEncoder.encodeQueueSize >= 6) {
         throwIfAborted(signal);
         if (encoderError) throw encoderError;
@@ -296,7 +317,7 @@ async function encodeWithWebCodecs(
         const eta = doneRatio > 0.03 ? (elapsedSec / doneRatio) * (1 - doneRatio) : null;
         onProgress?.({
           phase: 'rendering-video',
-          progress: doneRatio * 0.85,
+          progress: doneRatio * 0.82,
           currentFrame: f + 1,
           totalFrames,
           etaSeconds: eta,
@@ -309,12 +330,12 @@ async function encodeWithWebCodecs(
     await videoEncoder.flush();
     if (encoderError) throw encoderError;
 
-    // Render and encode frame-accurate offline audio
+    // Render and encode frame-accurate offline audio (continuous music bed + all collision SFX)
     if (audioEncoder && audioSupport) {
       throwIfAborted(signal);
       onProgress?.({
         phase: 'rendering-audio',
-        progress: 0.88,
+        progress: 0.86,
         currentFrame: totalFrames,
         totalFrames,
         etaSeconds: 1,
@@ -325,8 +346,14 @@ async function encodeWithWebCodecs(
         audioEvents,
         durationSec,
         audioSupport.sampleRate,
-        config.scale ?? 'pentatonic'
+        config.scale ?? 'pentatonic',
+        soundProfile
       );
+
+      audioRms = computeAudioBufferRms(audioBuffer);
+      if (audioRms <= 0.0001) {
+        throw new Error('Offline audio render produced silence');
+      }
 
       const left = audioBuffer.getChannelData(0);
       const right =
@@ -358,6 +385,12 @@ async function encodeWithWebCodecs(
           audioData.close();
         }
 
+        while (audioEncoder.encodeQueueSize >= 16) {
+          throwIfAborted(signal);
+          if (encoderError) throw encoderError;
+          await yieldToMainThread();
+        }
+
         if (offset % (chunkFrames * 32) === 0) {
           await yieldToMainThread();
         }
@@ -369,7 +402,7 @@ async function encodeWithWebCodecs(
 
     onProgress?.({
       phase: 'muxing',
-      progress: 0.97,
+      progress: 0.96,
       currentFrame: totalFrames,
       totalFrames,
       etaSeconds: 0,
@@ -395,6 +428,8 @@ async function encodeWithWebCodecs(
       method: 'webcodecs',
       durationSec,
       totalFrames,
+      audioCodec: audioSupport?.muxerCodec ?? null,
+      audioRms,
       thumbnailDataUrl,
     };
   } finally {
@@ -416,6 +451,7 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
   const subSteps = options.subSteps ?? DEFAULT_SUBSTEPS;
   const durationSec = Math.max(1, config.duration);
   const totalFrames = Math.max(1, Math.round(durationSec * VIDEO_FPS));
+  const soundProfile: SoundProfile = options.soundProfile ?? config.soundProfile ?? 'harmonic';
 
   const canvas = document.createElement('canvas');
   canvas.width = VIDEO_WIDTH;
@@ -449,14 +485,30 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
       await audioCtx.resume();
     }
     const dest = audioCtx.createMediaStreamDestination();
-    const compressor = createMasterBus(audioCtx, 0.85);
-    // Route compressor also to MediaStreamDestination instead of speakers
+    const compressor = createMasterBus(audioCtx, 1.0);
     const silentDestGain = audioCtx.createGain();
     silentDestGain.gain.value = 1;
-    compressor.disconnect();
-    compressor.connect(silentDestGain);
+    // Route audio solely to MediaStreamDestination during export
+    // Master bus ends at audioCtx.destination, so create a fresh isolated chain to dest
+    const bgDest = audioCtx.createDynamicsCompressor();
+    bgDest.threshold.value = -11;
+    bgDest.knee.value = 8;
+    bgDest.ratio.value = 10;
+    const makeup = audioCtx.createGain();
+    makeup.gain.value = 1.65;
+    makeup.connect(bgDest);
+    bgDest.connect(silentDestGain);
     silentDestGain.connect(dest);
-    masterBus = compressor;
+    void compressor;
+
+    masterBus = makeup;
+    scheduleBackgroundBed(
+      audioCtx,
+      masterBus,
+      durationSec,
+      config.scale ?? 'pentatonic',
+      soundProfile
+    );
     for (const track of dest.stream.getAudioTracks()) {
       stream.addTrack(track);
     }
@@ -466,6 +518,7 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
   const recorder = new MediaRecorder(stream, {
     mimeType,
     videoBitsPerSecond: 10_000_000,
+    audioBitsPerSecond: 192_000,
   });
 
   const stoppedPromise = new Promise<void>((resolve, reject) => {
@@ -498,7 +551,8 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
               masterBus,
               audioCtx.currentTime + 0.004,
               event,
-              config.scale ?? 'pentatonic'
+              config.scale ?? 'pentatonic',
+              soundProfile
             );
           }
         });

@@ -1,3 +1,12 @@
+export type SoundProfile =
+  | 'harmonic'
+  | 'glass'
+  | 'arena'
+  | 'bubble'
+  | 'asmr'
+  | 'piano'
+  | 'spiral';
+
 export type AudioEventType =
   | 'bounce'
   | 'ringBreak'
@@ -9,7 +18,12 @@ export type AudioEventType =
   | 'merge'
   | 'drop'
   | 'combo'
-  | 'win';
+  | 'win'
+  | 'shatter'
+  | 'snap'
+  | 'piano'
+  | 'double'
+  | 'spiral';
 
 export interface AudioTriggerPayload {
   type: AudioEventType;
@@ -21,6 +35,8 @@ export interface AudioTriggerPayload {
   pan?: number;
   /** Optional pitch shift in semitones */
   detune?: number;
+  /** Optional override for sound synthesis profile */
+  profile?: SoundProfile;
 }
 
 export type AudioTriggerFn = (event: AudioTriggerPayload) => void;
@@ -35,6 +51,7 @@ export interface SimConfig {
   duration: number;
   seed: number;
   scale?: string;
+  soundProfile?: SoundProfile;
   [key: string]: number | string | boolean | undefined;
 }
 
@@ -70,6 +87,7 @@ export interface SimPlugin {
   name: string;
   tagline: string;
   icon: string;
+  soundProfile: SoundProfile;
   defaultConfig: SimConfig;
   extraSchema: ParamSchemaField[];
   create: () => Simulation;

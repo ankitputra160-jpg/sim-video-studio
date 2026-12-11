@@ -35,7 +35,7 @@ export class ControlsPanel {
     simCard.className = 'card';
     simCard.innerHTML = `
       <div class="card-title-row">
-        <span class="card-title">1. Simulation Mode</span>
+        <span class="card-title">1. Simulation Mode (${listSimPlugins().length} Games)</span>
         <button type="button" class="btn btn-pink btn-sm" data-action="randomize-all">🎲 Randomize All</button>
       </div>
       <div class="sim-grid" data-role="sim-grid"></div>

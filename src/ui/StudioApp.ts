@@ -11,7 +11,7 @@ import {
 } from '../engine/exporter';
 import { PhysicsRunner } from '../engine/physics';
 import { studioStorage } from '../engine/storage';
-import { getDefaultConfig, getSimPlugin, randomizeConfig } from '../sims/registry';
+import { getDefaultConfig, getSimPlugin, listSimPlugins, randomizeConfig } from '../sims/registry';
 import type { SimConfig, Simulation } from '../sims/types';
 import { ControlsPanel } from './ControlsPanel';
 import { LibraryPanel } from './LibraryPanel';
@@ -73,6 +73,7 @@ export class StudioApp {
   }
 
   private buildLayout(): void {
+    const simCount = listSimPlugins().length;
     this.root.innerHTML = `
       <div class="studio-shell">
         <header class="studio-header">
@@ -80,7 +81,7 @@ export class StudioApp {
             <div class="brand-badge">9:16</div>
             <div>
               <div class="brand-title">SimVideo Studio</div>
-              <div class="brand-sub">1080×1920 @ 60fps Deterministic MP4</div>
+              <div class="brand-sub">${simCount} Modes • 1080×1920 @ 60fps MP4</div>
             </div>
           </div>
           <div class="header-actions">
@@ -106,7 +107,7 @@ export class StudioApp {
               <div class="stage-btn-row">
                 <button type="button" class="btn" data-action="play-toggle">⏸ Pause</button>
                 <button type="button" class="btn" data-action="restart">↺ Reset</button>
-                <button type="button" class="btn" data-action="mute-toggle">🔊 Sound</button>
+                <button type="button" class="btn" data-action="mute-toggle">🔊 100%</button>
                 <button type="button" class="btn" data-action="safezone-toggle">📐 Safe</button>
               </div>
             </div>
@@ -125,10 +126,10 @@ export class StudioApp {
               <section class="card export-box">
                 <div class="card-title-row">
                   <span class="card-title">Render 1080×1920 @ 60fps MP4</span>
-                  <span class="field-value" data-role="export-spec">6 sub-steps/frame</span>
+                  <span class="field-value" data-role="export-spec">48kHz AAC + 6x Substeps</span>
                 </div>
                 <p style="margin: 0; font-size: 13px; color: var(--text-muted); line-height: 1.45;">
-                  Pauses live preview and steps physics deterministically at exact <code>1/60s</code> intervals with OfflineAudioContext synthesis so exported video matches preview frame-for-frame.
+                  Pauses live preview and steps physics deterministically at exact <code>1/60s</code> intervals with OfflineAudioContext synthesis (music bed + collision SFX at 100% level).
                 </p>
                 <button type="button" class="btn btn-accent" style="width: 100%; padding: 13px;" data-action="start-export">
                   🎬 Render & Export MP4
@@ -215,16 +216,19 @@ export class StudioApp {
       this.switchMainTab(btn.dataset.tab as 'studio' | 'export' | 'library');
     });
 
-    // Resume Web Audio on first user interaction
+    // Resume Web Audio on the very first tap/click/key anywhere in the studio
     const unlockAudio = () => {
       void this.audio.resume();
     };
-    this.root.addEventListener('pointerdown', unlockAudio, { passive: true });
+    for (const evt of ['pointerdown', 'touchstart', 'click', 'keydown'] as const) {
+      document.addEventListener(evt, unlockAudio, { capture: true, passive: true });
+    }
 
     // Toolbar buttons
     this.playBtnEl.addEventListener('click', () => {
       void this.audio.resume();
       this.playing = !this.playing;
+      this.audio.setPlaying(this.playing);
       this.playBtnEl.textContent = this.playing ? '⏸ Pause' : '▶ Play';
       if (this.playing) this.lastTickMs = performance.now();
     });
@@ -237,7 +241,7 @@ export class StudioApp {
     this.muteBtnEl.addEventListener('click', () => {
       void this.audio.resume();
       this.audio.setMuted(!this.audio.isMuted);
-      this.muteBtnEl.textContent = this.audio.isMuted ? '🔇 Muted' : '🔊 Sound';
+      this.muteBtnEl.textContent = this.audio.isMuted ? '🔇 Muted' : '🔊 100%';
       this.muteBtnEl.classList.toggle('btn-active', !this.audio.isMuted);
     });
     this.muteBtnEl.classList.add('btn-active');
@@ -249,7 +253,7 @@ export class StudioApp {
     });
 
     // Export actions
-    this.root.querySelector('[data-action="quick-export"]')!.addEventListener('click', () => {
+    this.quickExportBtnEl.addEventListener('click', () => {
       this.switchMainTab('export');
       if (!this.exporting) void this.startExport();
     });
@@ -315,9 +319,12 @@ export class StudioApp {
   }
 
   private initSimulation(): void {
+    const plugin = getSimPlugin(this.simId);
     this.audio.setScale(this.config.scale ?? 'pentatonic');
+    this.audio.setProfile(plugin.soundProfile);
+    this.audio.resetBackground();
     this.runner.reset();
-    this.sim = getSimPlugin(this.simId).create();
+    this.sim = plugin.create();
     this.sim.init(this.config.seed, this.config);
     this.sim.render(this.ctx, VIDEO_WIDTH, VIDEO_HEIGHT);
     this.updateStageReadout();
@@ -375,8 +382,9 @@ export class StudioApp {
     this.exporting = true;
     const wasPlaying = this.playing;
 
-    // Requirement: Pause real-time requestAnimationFrame during deterministic export
+    // Pause real-time rAF & live background music during deterministic export
     this.stopRaf();
+    this.audio.setPlaying(false);
     this.exportAbortController = new AbortController();
 
     this.exportBtnEl.disabled = true;
@@ -392,6 +400,7 @@ export class StudioApp {
         createSimulation: () => plugin.create(),
         seed: this.config.seed,
         config: { ...this.config },
+        soundProfile: plugin.soundProfile,
         subSteps: DEFAULT_SUBSTEPS,
         signal: this.exportAbortController.signal,
         onProgress: (p: ExportProgress) => this.renderExportProgress(p),
@@ -417,12 +426,16 @@ export class StudioApp {
       this.lastResultUrl = URL.createObjectURL(result.blob);
       const sizeMb = (result.blob.size / (1024 * 1024)).toFixed(2);
       const filename = `${this.simId}_seed-${this.config.seed}.${result.extension}`;
+      const codecLabel =
+        result.method === 'webcodecs'
+          ? `H.264 + ${result.audioCodec?.toUpperCase() ?? 'Video'}`
+          : 'MediaRecorder';
 
       this.exportResultCardEl.style.display = 'flex';
       this.exportResultCardEl.innerHTML = `
         <div class="field-header">
           <span style="color: var(--success); font-weight: 800;">✅ Export Complete (${sizeMb} MB)</span>
-          <span class="field-value">${result.method === 'webcodecs' ? 'WebCodecs MP4' : 'MediaRecorder'}</span>
+          <span class="field-value">${codecLabel}</span>
         </div>
         <video class="export-video-preview" controls playsinline loop src="${this.lastResultUrl}"></video>
         <a class="btn btn-accent" style="text-decoration: none;" href="${this.lastResultUrl}" download="${filename}">
@@ -452,6 +465,7 @@ export class StudioApp {
       this.quickExportBtnEl.disabled = false;
       this.exportAbortController = null;
       this.playing = wasPlaying;
+      this.audio.setPlaying(wasPlaying);
       this.startRaf();
     }
   }
@@ -464,7 +478,7 @@ export class StudioApp {
         : p.phase === 'rendering-video'
         ? `Encoding frames (${p.method === 'webcodecs' ? 'WebCodecs H.264' : 'MediaRecorder'})`
         : p.phase === 'rendering-audio'
-        ? 'Synthesizing OfflineAudioContext...'
+        ? 'Synthesizing 48kHz OfflineAudioContext...'
         : p.phase === 'muxing'
         ? 'Muxing MP4 container...'
         : 'Finalized!';

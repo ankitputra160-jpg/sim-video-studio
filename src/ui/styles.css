@@ -369,16 +369,22 @@ select {
   gap: 8px;
 }
 
+@media (min-width: 640px) {
+  .sim-grid {
+    grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  }
+}
+
 .sim-card {
   text-align: left;
-  padding: 10px 12px;
-  border-radius: 12px;
+  padding: 9px 10px;
+  border-radius: 11px;
   border: 1px solid var(--border);
   background: var(--bg-card);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
