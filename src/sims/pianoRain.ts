@@ -204,7 +204,7 @@ export class PianoRainSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.finished && this.outroTimer >= 1.25;
+    return this.finished && this.outroTimer >= 1.8;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {

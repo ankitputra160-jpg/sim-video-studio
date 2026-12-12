@@ -138,7 +138,7 @@ export class StudioApp {
 
             <div class="stage-toolbar">
               <div class="stage-progress-row">
-                <span data-role="time-label">0.0s • Auto (cap 45s)</span>
+                <span data-role="time-label">0.0s • Auto (cap 90s)</span>
                 <span data-role="frame-label">Frame 0</span>
               </div>
               <div class="stage-bar-track">
@@ -395,7 +395,7 @@ export class StudioApp {
   private updateStageReadout(): void {
     const simTime = this.runner.simTime;
     const autoOn = this.config.autoDuration !== false;
-    const targetDur = Math.max(1, autoOn ? this.config.maxDuration ?? 45 : this.config.duration);
+    const targetDur = Math.max(1, autoOn ? this.config.maxDuration ?? 90 : this.config.duration);
     const pct = Math.min(100, (simTime / targetDur) * 100);
     this.timeLabelEl.textContent = autoOn
       ? `${simTime.toFixed(1)}s • Auto (cap ${targetDur}s)`
@@ -432,7 +432,7 @@ export class StudioApp {
 
       if (stepped > 0) {
         const autoOn = this.config.autoDuration !== false;
-        const limitSec = autoOn ? Math.max(5, this.config.maxDuration ?? 45) : Math.max(1, this.config.duration);
+        const limitSec = autoOn ? Math.max(5, this.config.maxDuration ?? 90) : Math.max(1, this.config.duration);
         const reachedEnd = autoOn
           ? (this.runner.simTime >= 1.0 && this.sim.isFinished()) || this.runner.simTime >= limitSec
           : this.runner.simTime >= limitSec;

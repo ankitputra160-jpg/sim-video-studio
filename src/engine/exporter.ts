@@ -197,7 +197,7 @@ async function encodeWithWebCodecs(
   const { createSimulation, seed, config, onProgress, signal } = options;
   const subSteps = options.subSteps ?? DEFAULT_SUBSTEPS;
   const autoDuration = config.autoDuration !== false;
-  const maxDurationSec = Math.max(5, autoDuration ? config.maxDuration ?? 45 : config.duration);
+  const maxDurationSec = Math.max(5, autoDuration ? config.maxDuration ?? 90 : config.duration);
   const maxFrames = Math.max(60, Math.round(maxDurationSec * VIDEO_FPS));
   const soundProfile: SoundProfile = options.soundProfile ?? config.soundProfile ?? 'harmonic';
   const audioSupport = await findSupportedAudioCodec();
@@ -467,7 +467,7 @@ async function encodeWithMediaRecorder(options: ExportOptions): Promise<ExportRe
   const { createSimulation, seed, config, onProgress, signal } = options;
   const subSteps = options.subSteps ?? DEFAULT_SUBSTEPS;
   const autoDuration = config.autoDuration !== false;
-  const maxDurationSec = Math.max(5, autoDuration ? config.maxDuration ?? 45 : config.duration);
+  const maxDurationSec = Math.max(5, autoDuration ? config.maxDuration ?? 90 : config.duration);
   const maxFrames = Math.max(60, Math.round(maxDurationSec * VIDEO_FPS));
   const soundProfile: SoundProfile = options.soundProfile ?? config.soundProfile ?? 'harmonic';
 
@@ -651,7 +651,7 @@ export async function exportSimulationVideo(options: ExportOptions): Promise<Exp
   const autoDuration = options.config.autoDuration !== false;
   const maxFrames = Math.max(
     60,
-    Math.round((autoDuration ? options.config.maxDuration ?? 45 : options.config.duration) * VIDEO_FPS)
+    Math.round((autoDuration ? options.config.maxDuration ?? 90 : options.config.duration) * VIDEO_FPS)
   );
   options.onProgress?.({
     phase: 'preparing',

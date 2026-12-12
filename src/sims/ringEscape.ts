@@ -84,14 +84,14 @@ export class RingEscapeSim implements Simulation {
     const gapSpan = (gapDeg * Math.PI) / 180;
 
     // Group high ring counts into cascading staggered vinyl-groove bands
-    const bandSize = this.ringCount <= 20 ? 1 : Math.max(2, Math.round(this.ringCount / 11));
+    const bandSize = this.ringCount <= 20 ? 1 : Math.max(2, Math.round(this.ringCount / 14));
     this.ringBandSpan = bandSize;
     let bandGap = this.rng.range(0, Math.PI * 2);
     let bandDir = 1;
 
     for (let i = 0; i < this.ringCount; i++) {
       if (i % bandSize === 0) {
-        bandGap = normalizeAngle(bandGap + this.rng.range(-0.52, 0.52));
+        bandGap = normalizeAngle(bandGap + this.rng.range(-0.34, 0.34));
         bandDir = Math.floor(i / bandSize) % 2 === 0 ? 1 : -1;
       }
       const inBandIdx = i % bandSize;
@@ -130,7 +130,7 @@ export class RingEscapeSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.won && this.outroTimer >= 1.35;
+    return this.won && this.outroTimer >= 1.8;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
@@ -158,8 +158,9 @@ export class RingEscapeSim implements Simulation {
     const activeEnd = Math.min(this.ringCount, this.firstUnbrokenIdx + VISIBLE_SLOTS + this.ringBandSpan);
     for (let i = this.firstUnbrokenIdx; i < activeEnd; i++) {
       if (this.ringBroken[i] === 0) {
+        const driftBonus = this.timeElapsed > 22 && i === this.firstUnbrokenIdx ? 0.55 : 0;
         this.ringGapAngle[i] = normalizeAngle(
-          this.ringGapAngle[i] + this.ringRotSpeed[i] * speedMult * effDt
+          this.ringGapAngle[i] + (this.ringRotSpeed[i] * speedMult + driftBonus) * effDt
         );
         if (this.ringFlash[i] > 0) {
           this.ringFlash[i] = Math.max(0, this.ringFlash[i] - dt * 4.5);
@@ -214,7 +215,7 @@ export class RingEscapeSim implements Simulation {
             const idx = this.firstUnbrokenIdx;
             const gSpan = this.ringGapSpan[idx] + clamp((this.timeElapsed - 10) * 0.065, 0, 0.95);
             const gStart = normalizeAngle(this.ringGapAngle[idx] - gSpan * 0.5);
-            if (!isAngleInArc(theta, gStart, gSpan * 1.35)) break;
+            if (!isAngleInArc(theta, gStart, gSpan * 1.75)) break;
             this.ringBroken[idx] = 1;
             this.brokenCount++;
             this.firstUnbrokenIdx++;

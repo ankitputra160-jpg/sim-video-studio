@@ -172,12 +172,12 @@ export class BrickBuildSim implements Simulation {
 
     const model = String(config.buildPattern ?? 'car');
     const scheme = String(config.brickScheme ?? 'navy');
-    this.snapSpeed = clamp(Number(config.speed ?? 1), 0.45, 2.5) * 3.1;
+    this.snapSpeed = clamp(Number(config.speed ?? 1), 0.45, 2.5) * 1.45;
     this.bricks = buildModelBlueprint(model, scheme);
   }
 
   isFinished(): boolean {
-    return this.done && this.outroTimer >= 1.5;
+    return this.done && this.outroTimer >= 1.8;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {

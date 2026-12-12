@@ -67,6 +67,7 @@ export class GlassShatterSim implements Simulation {
   private totalInitialHp = 0;
   private particles: Particle[] = [];
   private labels: FloatingLabel[] = [];
+  private willPin = false;
   private finished = false;
   private outcome: 'escaped' | 'pinned' | null = null;
   private outroTimer = 0;
@@ -127,8 +128,9 @@ export class GlassShatterSim implements Simulation {
 
     this.sweeperAngle = this.exitEndAngle + 0.04;
     // Calibrate sweeper angular velocity so total race sweeps smoothly in ~24-35s
-    const willPin =
+    this.willPin =
       endingMode === 'pinned' || (endingMode === 'random' && this.rng.next() < 0.35);
+    const willPin = this.willPin;
     this.sweeperOmega = (willPin ? 0.22 : 0.145) * speedMult;
 
     this.ballAngle = this.exitEndAngle + 0.28;
@@ -139,7 +141,7 @@ export class GlassShatterSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.finished && this.outroTimer >= 1.3;
+    return this.finished && this.outroTimer >= 1.8;
   }
 
   private getCurrentRemainingHits(): number {
@@ -161,6 +163,13 @@ export class GlassShatterSim implements Simulation {
 
     if (!this.finished) {
       this.sweeperAngle += this.sweeperOmega * effDt;
+      if (!this.willPin && this.currentBlockIdx < this.blocks.length) {
+        const curBlk = this.blocks[this.currentBlockIdx];
+        const minPocket = (this.ballRadius / Math.max(200, this.ballR)) * 2.15;
+        if (this.sweeperAngle > curBlk.startAngle - minPocket) {
+          this.sweeperAngle = curBlk.startAngle - minPocket;
+        }
+      }
     }
 
     // Orbit + radial corridor physics inside ring sector [R_IN, R_OUT]
@@ -257,7 +266,7 @@ export class GlassShatterSim implements Simulation {
           }
 
           // Check pinned condition if pocket crushed smaller than ball diameter!
-          if (!blk.shattered && blk.startAngle - this.sweeperAngle <= angHalfBall * 1.45) {
+          if (this.willPin && !blk.shattered && blk.startAngle - this.sweeperAngle <= angHalfBall * 1.45) {
             this.finished = true;
             this.outcome = 'pinned';
             this.fx.addShake(15);

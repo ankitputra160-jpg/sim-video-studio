@@ -154,7 +154,7 @@ export class SpiralShatterSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.won && this.outroTimer >= 1.35;
+    return this.won && this.outroTimer >= 1.8;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {

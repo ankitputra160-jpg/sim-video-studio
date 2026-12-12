@@ -75,6 +75,8 @@ export class MarbleRaceSim implements Simulation {
   private elapsed = 0;
   private noteStep = 0;
   private winnerIdx = -1;
+  private raceFinished = false;
+  private postWinnerTimer = 0;
   private outroTimer = 0;
 
   init(seed: number, config: SimConfig): void {
@@ -91,6 +93,8 @@ export class MarbleRaceSim implements Simulation {
     this.noteStep = 0;
     this.finishCount = 0;
     this.winnerIdx = -1;
+    this.raceFinished = false;
+    this.postWinnerTimer = 0;
     this.outroTimer = 0;
 
     this.trackTheme = String(config.trackTheme ?? 'wood');
@@ -172,7 +176,7 @@ export class MarbleRaceSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.winnerIdx >= 0 && this.outroTimer >= 1.5;
+    return this.raceFinished && this.outroTimer >= 1.8;
   }
 
   private collideSegment(i: number, x1: number, y1: number, x2: number, y2: number, halfThick: number, restitution: number, audioTrigger: AudioTriggerFn): void {
@@ -214,7 +218,14 @@ export class MarbleRaceSim implements Simulation {
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
     this.elapsed += dt;
-    if (this.winnerIdx >= 0) {
+    if (this.winnerIdx >= 0 && !this.raceFinished) {
+      this.postWinnerTimer += dt;
+      const targetFinishers = this.count <= 6 ? this.count : Math.min(3, this.count);
+      if (this.finishCount >= targetFinishers || this.postWinnerTimer >= 4.2) {
+        this.raceFinished = true;
+      }
+    }
+    if (this.raceFinished) {
       this.outroTimer += dt;
     }
 
@@ -247,7 +258,7 @@ export class MarbleRaceSim implements Simulation {
       }
 
       this.mvy[i] += gravity * effDt;
-      const maxVy = 1150 * speedMult;
+      const maxVy = (this.count > 24 ? 760 : 1020) * speedMult;
       if (this.mvy[i] > maxVy) this.mvy[i] = maxVy;
       this.mvx[i] = clamp(this.mvx[i], -780 * speedMult, 780 * speedMult);
 

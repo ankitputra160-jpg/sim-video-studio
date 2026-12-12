@@ -210,7 +210,7 @@ describe('Simulation Plugin Registry (10 Games), Auto Duration & Determinism', (
       const cfg = getDefaultConfig(plugin.id);
       const schema = getSchemaForPlugin(plugin.id);
       expect(cfg.autoDuration).toBe(true);
-      expect(cfg.maxDuration).toBeGreaterThanOrEqual(30);
+      expect(cfg.maxDuration).toBeGreaterThanOrEqual(90);
       expect(schema.some((f) => f.key === 'autoDuration')).toBe(true);
 
       const rand = randomizeConfig(plugin.id, 12345);
@@ -219,12 +219,12 @@ describe('Simulation Plugin Registry (10 Games), Auto Duration & Determinism', (
   });
 
   it.each(ALL_SIM_IDS)(
-    '%s is deterministic and triggers isFinished() naturally within 45s safety cap',
+    '%s is deterministic and triggers isFinished() naturally within 90s safety cap',
     (simId) => {
       const plugin = getSimPlugin(simId);
       const config = getDefaultConfig(simId);
       const seed = config.seed;
-      const maxFrames = Math.round((config.maxDuration ?? 45) * 60);
+      const maxFrames = Math.round((config.maxDuration ?? 90) * 60);
       const subSteps = 6;
 
       const runSim = (collectFrames: number) => {

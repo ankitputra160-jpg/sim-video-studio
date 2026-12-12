@@ -133,7 +133,7 @@ export class LineArenaSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.winnerIdx >= 0 && this.outroTimer >= 1.5;
+    return this.winnerIdx >= 0 && this.outroTimer >= 1.8;
   }
 
   private checkEliminations(audioTrigger: AudioTriggerFn): void {
@@ -332,9 +332,9 @@ export class LineArenaSim implements Simulation {
     }
 
     // Sudden death sweep boost if match runs past 22s
-    if (this.winnerIdx < 0 && this.aliveCount > 1 && this.elapsed > 20) {
+    if (this.winnerIdx < 0 && this.aliveCount > 1 && this.elapsed > 15) {
       this.stealGraceTimer += dt;
-      if (this.stealGraceTimer >= 0.45) {
+      if (this.stealGraceTimer >= 0.32) {
         this.stealGraceTimer = 0;
         let leader = -1;
         let weakest = -1;

@@ -110,6 +110,7 @@ export class BallBattleSim implements Simulation {
   private orbLaneVel = new Float32Array(MAX_ORBS);
   private orbAngularSpd = new Float32Array(MAX_ORBS);
   private orbFlash = new Float32Array(MAX_ORBS);
+  private orbHitCd = new Float32Array(MAX_ORBS);
   private orbAlive = new Uint8Array(MAX_ORBS);
   private orbTeam = new Uint8Array(MAX_ORBS);
   private orbRank = new Int32Array(MAX_ORBS);
@@ -156,7 +157,8 @@ export class BallBattleSim implements Simulation {
         ? 24
         : clamp(Number(config.ballSize ?? 32), 18, 44);
     const trackRadius = this.totalCount > 10 ? 24 : 29;
-    const baseHp = clamp(Math.round(Number(config.orbHp ?? 6)), 2, 24);
+    const rawHp = clamp(Math.round(Number(config.orbHp ?? 6)), 2, 24);
+    const baseHp = this.totalCount > 24 ? Math.max(rawHp, Math.round(7 + this.totalCount * 0.06)) : rawHp;
     const speedMult = clamp(this.config.speed, 0.4, 2.6);
 
     this.rankedIndices = [];
@@ -164,6 +166,7 @@ export class BallBattleSim implements Simulation {
       this.orbAlive[i] = 1;
       this.orbTeam[i] = i % FLAG_TEAMS.length;
       this.orbFlash[i] = 0;
+      this.orbHitCd[i] = 0;
       this.orbRank[i] = i + 1;
       this.rankedIndices.push(i);
 
@@ -200,7 +203,7 @@ export class BallBattleSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.winnerIdx >= 0 && this.outroTimer >= 1.5;
+    return this.winnerIdx >= 0 && this.outroTimer >= 1.8;
   }
 
   private eliminateOrb(idx: number, audioTrigger: AudioTriggerFn): void {
@@ -400,6 +403,7 @@ export class BallBattleSim implements Simulation {
     for (let i = 0; i < this.totalCount; i++) {
       if (this.orbAlive[i] !== 1) continue;
       if (this.orbFlash[i] > 0) this.orbFlash[i] = Math.max(0, this.orbFlash[i] - realDt * 5);
+      if (this.orbHitCd[i] > 0) this.orbHitCd[i] = Math.max(0, this.orbHitCd[i] - realDt);
 
       this.orbVy[i] += gravity * effDt;
       this.orbVx[i] += this.rng.range(-12, 12) * speedMult;
@@ -474,8 +478,11 @@ export class BallBattleSim implements Simulation {
         const spI = Math.hypot(this.orbVx[i], this.orbVy[i]);
         const spJ = Math.hypot(this.orbVx[j], this.orbVy[j]);
         const victim = spI < spJ ? i : j;
-        this.orbHp[victim] -= 1;
-        this.orbFlash[victim] = 1;
+        if (this.orbHitCd[victim] <= 0) {
+          this.orbHitCd[victim] = this.totalCount > 40 ? 0.18 : 0.06;
+          this.orbHp[victim] -= 1;
+          this.orbFlash[victim] = 1;
+        }
         if (this.totalCount <= 40) {
           audioTrigger({
             type: 'clash',

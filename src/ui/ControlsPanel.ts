@@ -148,7 +148,7 @@ export class ControlsPanel {
   private updateAutoDurationBadge(): void {
     const autoOn = this.currentConfig.autoDuration !== false;
     if (autoOn) {
-      const cap = Math.round(Number(this.currentConfig.maxDuration ?? 45));
+      const cap = Math.round(Number(this.currentConfig.maxDuration ?? 90));
       this.autoHintEl.style.display = 'block';
       this.autoHintEl.textContent = `⚡ Auto Duration ON — Video ends automatically on game finale (cap ${cap}s)`;
     } else {

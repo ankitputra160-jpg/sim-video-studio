@@ -112,7 +112,7 @@ export class ShapeMergerSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.burstDone && this.outroTimer >= 1.25;
+    return this.burstDone && this.outroTimer >= 1.8;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
@@ -127,7 +127,7 @@ export class ShapeMergerSim implements Simulation {
 
     if (!this.burstDone) {
       this.paddleAngle += this.paddleSpeed * effDt;
-      this.spawnAccum += dt * (this.mode === 'crusher' ? 14 : 2.6) * speedMult;
+      this.spawnAccum += dt * (this.mode === 'crusher' ? 5.2 : 1.75) * speedMult;
       while (this.spawnAccum >= 1 && this.beadCount < this.targetBurst) {
         this.spawnAccum -= 1;
         const a = this.rng.range(-Math.PI * 0.72, -Math.PI * 0.28);
@@ -204,7 +204,7 @@ export class ShapeMergerSim implements Simulation {
             this.bvy[i] += nx * 140;
 
             if (this.bCooldown[i] <= 0 && this.beadCount < this.targetBurst) {
-              this.bCooldown[i] = 0.55;
+              this.bCooldown[i] = this.beadCount < 250 ? 1.15 : 0.72;
               this.crushCount++;
               const spawnN = Math.min(this.splitPieces - 1, this.targetBurst - this.beadCount);
               for (let p = 0; p < spawnN; p++) {
@@ -315,7 +315,14 @@ export class ShapeMergerSim implements Simulation {
 
     this.ringStress = clamp(this.beadCount / this.targetBurst, 0, 1);
 
-    if (!this.burstDone && this.beadCount >= this.targetBurst) {
+    let maxTier = 0;
+    if (this.mode === 'dropMerge') {
+      for (let i = 0; i < this.beadCount; i++) {
+        if (this.bTier[i] > maxTier) maxTier = this.bTier[i];
+      }
+    }
+    const dropWin = this.mode === 'dropMerge' && (maxTier >= 5 || this.beadCount >= 110);
+    if (!this.burstDone && (this.beadCount >= this.targetBurst || dropWin)) {
       this.burstDone = true;
       this.fx.addShake(18);
       this.fx.triggerSlowMo(0.65, 0.42);

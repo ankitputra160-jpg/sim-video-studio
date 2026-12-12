@@ -118,7 +118,7 @@ export class BallDoublerSim implements Simulation {
   }
 
   isFinished(): boolean {
-    return this.maxReached && this.outroTimer >= 1.25;
+    return this.maxReached && this.outroTimer >= 1.8;
   }
 
   step(dt: number, audioTrigger: AudioTriggerFn): void {
